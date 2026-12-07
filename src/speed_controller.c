@@ -21,6 +21,7 @@
 #include "speed_controller.h"
 #include "motor.h"
 #include "foc_controller.h"
+#include "foc_config.h"
 
 #include <stdint.h>
 #include <math.h>
@@ -34,8 +35,6 @@
 #define SPEED_LOOP_FREQ             1000.0f
 #define SPEED_LOOP_DT               0.001f
 
-/* 速度方向 */
-#define SPEED_DIRECTION             (1.0f)
 
 /* 数学常量 */
 #define SPEED_PI                    3.14159265359f
@@ -350,7 +349,7 @@ static uint8_t Speed_PushAngle(float angle)
     /* 跨圈处理及方向修正 */
     delta = Speed_WrapDelta(delta);
 
-    delta *= SPEED_DIRECTION;
+    delta *= MOTOR_PHASE_DIRECTION;
 
     last_mechanical_angle = angle;
 
