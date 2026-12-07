@@ -2,7 +2,7 @@
  * @file    foc_math.c
  * @brief   FOC数学算法与通用PI控制器
  *
- * @author  YangQingfeng
+ * @author  YangQingfeng 
  * @date    2026
  * @version 1.0.0
  *
@@ -10,10 +10,14 @@
  * @license <开源许可证>
  */
 
+
+
 #include "foc_math.h"
 #include "foc_config.h"
 #include <math.h>
 #include <stdint.h>
+
+
 
 static float Clamp(float x,
                    float min_val,
@@ -27,6 +31,7 @@ static float Clamp(float x,
 
     return x;
 }
+
 
 void PI_Init(PI_Controller_t *pi,
              float kp,
@@ -43,10 +48,12 @@ void PI_Init(PI_Controller_t *pi,
     pi->output_max = out_max;
 }
 
+
 void PI_Reset(PI_Controller_t *pi)
 {
     pi->integral = 0.0f;
 }
+
 
 float PI_Update(PI_Controller_t *pi,
                 float error,
@@ -87,8 +94,13 @@ float PI_Update(PI_Controller_t *pi,
     return Clamp(
         proportional + pi->integral,
         pi->output_min,
-        pi->output_max);
+        pi->output_max
+    );
 }
+
+
+
+
 
 void FOC_Clarke(float iu,
                 float iv,
@@ -300,3 +312,5 @@ void SVPWM_Calc(float Valpha, float Vbeta, float *duty_u, float *duty_v, float *
     *duty_v = Tb;
     *duty_w = Tc;
 }
+
+

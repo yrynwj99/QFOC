@@ -6,15 +6,16 @@
  * ============================================================ */
 
 /* 根据实际使用的串口修改 */
-#define QDEBUG_UART huart3
+#define QDEBUG_UART    huart3
 
 #if (QDEBUG_CHANNELS != 6U) && (QDEBUG_CHANNELS != 8U)
-#error "QDEBUG_CHANNELS must be 6 or 8"
+    #error "QDEBUG_CHANNELS must be 6 or 8"
 #endif
 
 #if QDEBUG_DECIMATION == 0U
-#error "QDEBUG_DECIMATION must be greater than 0"
+    #error "QDEBUG_DECIMATION must be greater than 0"
 #endif
+
 
 /* ============================================================
  * 2. JustFloat数据帧
@@ -32,6 +33,7 @@ typedef struct
     uint32_t tail;
 
 } QDebug_Frame_t;
+
 
 /* ============================================================
  * 3. 双缓冲区
@@ -65,6 +67,7 @@ static uint32_t decimation_count = 0U;
 /* 丢帧统计 */
 static volatile uint32_t drop_count = 0U;
 
+
 /* ============================================================
  * 4. 初始化
  *
@@ -88,6 +91,7 @@ void qdebug_init(void)
 
     __DMB();
 }
+
 
 /* ============================================================
  * 5. 获取当前可写入的数据帧
@@ -123,6 +127,7 @@ static QDebug_Frame_t *qdebug_get_frame(void)
     return &debug_buffer[write_buffer][write_index];
 }
 
+
 /* ============================================================
  * 6. 提交当前数据帧
  * ============================================================ */
@@ -148,6 +153,7 @@ static void qdebug_commit_frame(QDebug_Frame_t *frame)
         write_index = 0U;
     }
 }
+
 
 /* ============================================================
  * 7. 第一组：6通道数据采集
@@ -189,6 +195,7 @@ void qdebug_update1(float ch1, float ch2,
 
 #endif
 }
+
 
 /* ============================================================
  * 8. 第二组：8通道数据采集
@@ -236,6 +243,7 @@ void qdebug_update2(float ch1, float ch2,
 #endif
 }
 
+
 /* ============================================================
  * 9. DMA异步发送
  *
@@ -268,7 +276,8 @@ void qdebug_process(void)
     if (HAL_UART_Transmit_DMA(
             &QDEBUG_UART,
             (uint8_t *)debug_buffer[read_buffer],
-            (uint16_t)sizeof(debug_buffer[0])) != HAL_OK)
+            (uint16_t)sizeof(debug_buffer[0])
+        ) != HAL_OK)
     {
         /*
          * 启动失败：
@@ -279,6 +288,7 @@ void qdebug_process(void)
 
 #endif
 }
+
 
 /* ============================================================
  * 10. DMA发送完成回调
@@ -312,6 +322,7 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
     /* 解除DMA忙标志 */
     dma_busy = 0U;
 }
+
 
 /* ============================================================
  * 11. 获取丢帧数量

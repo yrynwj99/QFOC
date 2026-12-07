@@ -12,7 +12,7 @@
  * MCU         : STM32F405
  * PWM         : TIM3 CH1 / CH2 / CH3
  * ADC Trigger : TIM3 CH4
- * Encoder     : AS5600
+ * Encoder     : MT6701
  * Current     : CurrentSense
  *
  * ============================================================
@@ -21,13 +21,17 @@
 #include "motor_port.h"
 
 #include "tim.h"
-#include "as5600.h"
+#include "mt6701.h"
 #include "current_sense.h"
 
 #include "stm32f4xx_hal.h"
 
 #include <stdint.h>
 #include <stddef.h>
+
+/* 用户需要修改 */
+/* 电机底层调用函数 */
+/* 此文件为电机底层硬件抽象层 */
 
 /* ============================================================
  * TIM3 PWM硬件映射
@@ -38,7 +42,6 @@
  * V = PC7 = TIM3_CH2
  * W = PC6 = TIM3_CH1
  * ============================================================ */
-
 #define MOTOR_PORT_U_CHANNEL TIM_CHANNEL_3
 #define MOTOR_PORT_V_CHANNEL TIM_CHANNEL_2
 #define MOTOR_PORT_W_CHANNEL TIM_CHANNEL_1
@@ -46,20 +49,16 @@
 /* ============================================================
  * ADC触发配置
  * ============================================================ */
-
 /* TIM3 CH4 ADC触发比较值 */
 #define MOTOR_PORT_ADC_TRIGGER_CCR4 2080U
 
 /* ============================================================
  * 编码器配置
  * ============================================================ */
-
-/* AS5600：12bit */
-#define MOTOR_PORT_ENCODER_RESOLUTION 4096.0f
-
+/* MT6701：14bit */
+#define MOTOR_PORT_ENCODER_RESOLUTION 16384.0f
 /* 2PI */
 #define MOTOR_PORT_TWO_PI 6.28318530718f
-
 /* ============================================================
  * 内部状态
  * ============================================================ */
@@ -70,10 +69,10 @@
  * 0：没有新数据
  * 1：有新数据
  *
- * 由AS5600 I2C DMA完成通知函数置1
+ * 由DMA完成通知函数置1
  * 由角度获取函数清0
  */
-static volatile uint8_t encoder_updated = 0U;
+static volatile uint8_t encoder_updated = 0;
 
 /* ============================================================
  * 内部函数：占空比限制
@@ -94,10 +93,6 @@ static float MotorPort_ClampDuty(float duty)
 
     return duty;
 }
-
-/* ============================================================
- * 毫秒延时
- * ============================================================ */
 
 void MotorPort_DelayMs(uint32_t ms)
 {
@@ -209,6 +204,8 @@ uint8_t MotorPort_Start(void)
     {
         goto start_error;
     }
+		
+		CurrentSense_CalibrateOffset();
 
     return 1U;
 
@@ -254,10 +251,10 @@ void MotorPort_Stop(void)
  * 编码器数据更新通知
  *
  * 调用位置：
- * AS5600 I2C DMA完成回调
+ * MT6701 SPI DMA完成回调
  *
  * 注意：
- * 必须在AS5600原始角度缓存更新之后调用
+ * 必须在MT6701原始角度缓存更新之后调用
  * ============================================================ */
 
 void MotorPort_NotifyEncoderUpdated(void)
@@ -275,13 +272,12 @@ void MotorPort_NotifyEncoderUpdated(void)
  * 处理：
  * 1. 检查更新标志
  * 2. 原子读取并清除标志
- * 3. 读取AS5600原始角度
+ * 3. 读取MT6701原始角度
  * 4. 转换为0~2PI机械角度
  *
  * ============================================================ */
 
-uint8_t MotorPort_GetMechanicalAngleIfUpdated(
-    float *angle_rad)
+uint8_t MotorPort_GetMechanicalAngleIfUpdated(float *angle_rad)
 {
     uint8_t updated;
 
@@ -313,9 +309,9 @@ uint8_t MotorPort_GetMechanicalAngleIfUpdated(
         /* 消费本次更新 */
         encoder_updated = 0U;
 
-        /* 读取AS5600最新原始角度 */
+        /* 读取最新原始角度缓存 */
         raw_angle =
-            AS5600_GetLatestRawAngle() & 0x0FFFU;
+            MT6701_GetLatestRawAngle() & 0x3FFFU;
     }
     else
     {
@@ -338,7 +334,7 @@ uint8_t MotorPort_GetMechanicalAngleIfUpdated(
      * 原始角度转换为机械角度
      *
      * raw_angle：
-     * 0 ~ 4095
+     * 0 ~ 16383
      *
      * angle_rad：
      * 0 ~ 2PI

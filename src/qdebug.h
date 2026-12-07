@@ -8,10 +8,10 @@
  * ============================================================ */
 
 /* 调试总开关：0关闭，1开启 */
-#define QDEBUG_ENABLE 1U
+#define QDEBUG_ENABLE          1U
 
 /* 通道数量：只能选择6或者8 */
-#define QDEBUG_CHANNELS 8U
+#define QDEBUG_CHANNELS        8U
 
 /*
  * 降采样系数（FOC频率20kHz）
@@ -22,10 +22,11 @@
  * 10 = 2kHz
  * 20 = 1kHz
  */
-#define QDEBUG_DECIMATION 4U
+#define QDEBUG_DECIMATION      4U
 
 /* 每个缓冲区的采样帧数 */
-#define QDEBUG_BUFFER_SIZE 64U
+#define QDEBUG_BUFFER_SIZE     64U
+
 
 /* 初始化 */
 void qdebug_init(void);
@@ -48,3 +49,6 @@ void qdebug_process(void);
 uint32_t qdebug_get_drop_count(void);
 
 #endif
+										
+										
+										
