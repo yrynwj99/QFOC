@@ -30,8 +30,7 @@
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
 #include "as5600.h"
-#include "speed_controller.h"
-#include "motor.h"
+#include "qfoc.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -97,11 +96,10 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_DMA_Init();
-  MX_USART1_UART_Init();
-  MX_I2C1_Init();
-  MX_TIM3_Init();
-  MX_TIM2_Init();
   MX_ADC1_Init();
+  MX_TIM3_Init();
+  MX_I2C1_Init();
+  MX_TIM2_Init();
   MX_TIM5_Init();
   MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
@@ -179,7 +177,7 @@ void SystemClock_Config(void)
 
 /**
   * @brief  Period elapsed callback in non blocking mode
-  * @note   This function is called  when TIM4 interrupt took place, inside
+  * @note   This function is called  when TIM1 interrupt took place, inside
   * HAL_TIM_IRQHandler(). It makes a direct call to HAL_IncTick() to increment
   * a global variable "uwTick" used as application time base.
   * @param  htim : TIM handle
@@ -190,37 +188,50 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
   /* USER CODE BEGIN Callback 0 */
 
   /* USER CODE END Callback 0 */
-  if (htim->Instance == TIM4)
+  if (htim->Instance == TIM1)
   {
     HAL_IncTick();
   }
   /* USER CODE BEGIN Callback 1 */
 
-   if (htim->Instance == TIM5) //  5kHz 
-   {
-        //
-		 
-		   Motor_UpdateFeedback();
-		 
-       AS5600_StartReadAngleDMA(); 
-		 
+	// 1K
+	if (htim->Instance == TIM2)
+  {
+    static uint32_t tim2count = 0;
+		tim2count++;
+		if(tim2count > 1000)
+		{
+			//printf("tim2 1s\r\n");
+			tim2count = 0;
+			
+		}
+		
+		QFOC_UpdateSpeed();
+  }
 	
-		 	static uint32_t tim5count  = 0;
-			tim5count ++;
-			if(tim5count>=5000)
-			{
-				//printf("tim5 1s.\r\n");
-				tim5count = 0;
-			}
-   }
-	 
-	 if (htim->Instance == TIM2) //  1kHz
-   {
-		 SpeedController_Update();
-		 
-		 
-	 }
-
+	// 5K
+	if (htim->Instance == TIM5)
+  {
+      static uint32_t tim5count = 0;
+		tim5count++;
+		if(tim5count > 5000)
+		{
+			//printf("tim5 1s\r\n");
+			tim5count = 0;
+			
+		}
+		
+		QFOC_UpdateFeedback();
+		AS5600_TimerIRQ();
+		
+  }
+	
+	
+	
+	
+	
+	
+	
   /* USER CODE END Callback 1 */
 }
 

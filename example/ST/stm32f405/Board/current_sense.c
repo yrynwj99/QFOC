@@ -1,8 +1,7 @@
 #include "current_sense.h"
 #include "adc.h"
 #include <stdio.h>
-#include "motor.h"
-
+#include "qfoc.h"
 
 
 /* ADC DMA缓冲区 */
@@ -146,16 +145,13 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
     __DMB();
 
     adc_sample_seq++;
-			
-			
 		if(adc_data_ready!=2)
 				adc_data_ready = 1;
 
     /* 每组ADC数据完成后，只计算一次 */
     if (adc_data_ready==2)
     {
-       // Motor_Update();
-			Motor_UpdateOpenLoopSVPWM();
+			QFOC_Update();
     }
 		
 		

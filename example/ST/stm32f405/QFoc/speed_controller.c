@@ -1,30 +1,27 @@
-
 /*
  * ============================================================
  * File        : speed_controller.c
  * Description : FOC Speed Controller
  * Author      : YangQingfeng
  * Copyright   : Copyright (c) 2026 清风嵌入式
- * Version     : 3.0.0
+ * Version     : 4.0.0
  *
  * 功能：
  * 1. 1kHz速度闭环
  * 2. 多段PI参数线性插值
  * 3. 相邻角度增量累计测速
- * 4. 自适应测速窗口
- * 5. 快速扰动响应
- * 6. PI参数平滑过渡
- * 7. 独立积分限幅
- * 8. 条件积分抗饱和
- * 9. 分段Iq输出限幅
- *
+ * 4. 分段测速窗口
+ * 5. 一阶低通滤波
+ * 6. 条件积分抗饱和
+ * 7. Iq输出限幅
+ * 8. Keil在线调参
  * ============================================================
  */
 
 #include "speed_controller.h"
 #include "motor.h"
 #include "foc_controller.h"
-#include "foc_math.h"
+#include "foc_config.h"
 
 #include <stdint.h>
 #include <math.h>
@@ -35,222 +32,140 @@
  * ============================================================ */
 
 /* 速度环频率：1kHz */
+#define SPEED_LOOP_FREQ             1000.0f
 #define SPEED_LOOP_DT               0.001f
 
-/* 保持已经验证正确的速度方向 */
-#define SPEED_DIRECTION             (-1.0f)
 
 /* 数学常量 */
 #define SPEED_PI                    3.14159265359f
 #define SPEED_TWO_PI                6.28318530718f
 
-
-/* ============================================================
- * 2. 测速配置
- * ============================================================ */
-
 /* 最大测速窗口：60ms */
 #define SPEED_MAX_WINDOW            60U
 
-/* 每个元素保存1ms角度增量 */
-#define SPEED_HISTORY_SIZE          SPEED_MAX_WINDOW
+/* 速度控制滤波：tau = 10ms */
+#define SPEED_FILTER_ALPHA          0.0951626f
 
+/* 显示速度滤波：tau = 500ms */
+#define SPEED_DISPLAY_ALPHA         0.001998f
 
-/* ============================================================
- * 3. PI参数平滑配置
- *
- * 1kHz更新
- * alpha = 0.02
- *
- * 等效时间常数约50ms
- * ============================================================ */
-
-#define SPEED_GAIN_ALPHA            0.02f
-
-
-/* ============================================================
- * 4. 快速扰动检测
- *
- * 电机受到外部强行转动时：
- * 自动缩短测速窗口，提高响应速度。
- * ============================================================ */
-
-/* 快速测速窗口：10ms */
-#define SPEED_FAST_WINDOW           10U
-
-/* 进入快速模式的速度误差 */
-#define SPEED_FAST_ENTER_ERROR      0.50f
-
-/* 退出快速模式的速度误差 */
-#define SPEED_FAST_EXIT_ERROR       0.20f
+/* 显示滤波开关 */
+#define SPEED_DISPLAY_ENABLE        1U
 
 /*
- * 连续满足退出条件60ms，
- * 再恢复正常测速窗口。
+ * 全局Iq安全限幅
  *
- * 避免过早恢复长窗口，
- * 重新引入之前的扰动数据。
+ * 参数表中的Iq限幅不能超过该值。
+ * 实际允许电流需要根据电机及驱动硬件确认。
  */
-#define SPEED_FAST_EXIT_COUNT       60U
+#define SPEED_IQ_MAX_LIMIT          0.50f
 
 
 /* ============================================================
- * 5. 一阶低通滤波参数
+ * 2. 分段速度参数表
  *
- * 正常模式：tau = 10ms
- * 快速模式：tau = 5ms
- * ============================================================ */
-
-#define SPEED_FILTER_ALPHA_NORMAL   0.0951626f
-
-#define SPEED_FILTER_ALPHA_FAST     0.1812692f
-
-
-/* ============================================================
- * 6. 分段PI参数结构体
- * ============================================================ */
-
-typedef struct
-{
-    /* 目标机械速度 rad/s */
-    float speed;
-
-    /* PI参数 */
-    float kp;
-    float ki;
-
-    /* Iq输出限幅 A */
-    float iq_limit;
-
-    /* 积分限幅 A */
-    float integral_limit;
-
-    /* 测速窗口 ms */
-    float window_ms;
-
-} SpeedParam_t;
-
-
-/* ============================================================
- * 7. 速度参数表
+ * 非静态全局变量，支持Keil Debug在线修改。
  *
- * 这是整个速度环最重要的调参区域。
- *
- * 参数说明：
- *
- * speed          目标速度 rad/s
- * kp             比例系数
- * ki             积分系数
- * iq_limit       最大Iq参考值 A
- * integral_limit 最大积分值 A
- * window_ms      测速窗口 ms
+ * speed     目标机械速度 rad/s
+ * kp        比例系数
+ * ki        积分系数
+ * iq_limit  Iq及积分限幅 A
+ * window_ms 测速窗口 ms
  *
  * 注意：
- * 必须按照speed从小到大排列。
+ * speed必须严格按照从小到大排列。
  *
+ * 0.05rad/s以内沿用已验证参数。
+ * 其他速度节点需要进一步实测。
  * ============================================================ */
 
-static const SpeedParam_t speed_param_table[] =
+volatile SpeedParam_t
+    speed_param_table[SPEED_PARAM_COUNT] =
 {
-    /* speed     Kp       Ki       Iq限幅   积分限幅   窗口 */
+    /* speed    Kp        Ki       Iq限幅   窗口 */
 
-    { 0.05f,   0.020f,  0.600f,  0.20f,   0.20f,   50.0f },
+    /* 超低速：已验证 */
+    { 0.02f,    0.015f,   1.00f,   0.08f,   30.0f },
+    { 0.04f,    0.015f,   1.00f,   0.08f,   30.0f },
+    { 0.05f,    0.015f,   1.00f,   0.08f,   30.0f },
 
-    { 0.10f,   0.015f,  0.100f,  0.20f,   0.20f,    50.0f },
+    /* 超低速过渡区：重点调试 */
+    { 0.06f,    0.015f,   0.85f,   0.08f,   30.0f },
+    { 0.08f,    0.015f,   0.65f,   0.08f,   30.0f },
+    { 0.10f,    0.015f,   0.50f,   0.08f,   30.0f },
 
-    { 0.15f,   0.010f,  0.060f,  0.20f,   0.20f,    40.0f },
+    /* 低速区 */
+    { 0.15f,    0.012f,   0.40f,   0.10f,   30.0f },
+    { 0.20f,    0.012f,   0.30f,   0.12f,   30.0f },
+    { 0.30f,    0.010f,   0.25f,   0.15f,   25.0f },
 
-    { 0.30f,   0.010f,  0.050f,  0.25f,   0.25f,    30.0f },
+    /* 中速区 */
+    { 0.50f,    0.010f,   0.20f,   0.20f,   20.0f },
+    { 0.80f,    0.008f,   0.15f,   0.30f,   15.0f },
 
-    { 0.80f,   0.010f,  0.050f,  0.50f,   0.50f,    15.0f },
-
-    { 3.00f,   0.008f,  0.080f,  1.00f,   1.00f,     5.0f }
+    /* 较高速度区 */
+    { 1.50f,    0.006f,   0.10f,   0.40f,   10.0f },
+    { 3.00f,    0.0035f,  0.05f,   0.50f,    5.0f }
 };
 
 
-#define SPEED_PARAM_COUNT \
-    (sizeof(speed_param_table) / sizeof(speed_param_table[0]))
-
-
 /* ============================================================
- * 8. 速度环内部状态
+ * 3. 速度环内部状态
  * ============================================================ */
 
-/* 当前目标参数 */
-static SpeedParam_t speed_target_param;
+/* 当前实际使用的参数 */
+static SpeedParam_t speed_param;
 
-/* 当前平滑后的实际参数 */
-static SpeedParam_t speed_active_param;
+/* 速度环积分 */
+static float speed_integral = 0.0f;
 
-/* PI控制器 */
-static PI_Controller_t speed_pi;
-
-
-/* ============================================================
- * 9. 速度反馈状态
- * ============================================================ */
-
-/* 目标速度 */
+/* 目标机械速度 */
 static volatile float target_speed_rad_s = 0.0f;
 
 /* 原始窗口测速 */
 static volatile float speed_raw_rad_s = 0.0f;
 
-/* 快速测速 */
-static volatile float speed_fast_rad_s = 0.0f;
-
-/* 滤波后的速度 */
+/* 滤波后的速度：参与速度PI */
 static volatile float actual_speed_rad_s = 0.0f;
+
+/* 显示速度：不参与速度PI */
+static volatile float display_speed_rad_s = 0.0f;
 
 /* 速度误差 */
 static volatile float speed_error_rad_s = 0.0f;
 
-/* Iq参考输出 */
+/* Iq参考值 */
 static volatile float iq_ref_output = 0.0f;
 
-/* 滤波器初始化标志 */
-static uint8_t speed_filter_initialized = 0U;
+/* 当前测速窗口 */
+static uint8_t speed_window_count = 30U;
+
+/* 滤波初始化状态 */
+static uint8_t filter_initialized = 0U;
+
+/* 电机运行状态记录 */
+static uint8_t speed_was_running = 0U;
 
 
 /* ============================================================
- * 10. 角度增量历史缓存
+ * 4. 角度历史缓存
+ *
+ * 保存相邻1ms的机械角度增量。
  * ============================================================ */
 
-/*
- * 保存相邻1ms之间的机械角度变化量。
- *
- * 不直接保存单圈角度，
- * 也不无限累计浮点角度。
- */
-static float delta_history[SPEED_HISTORY_SIZE];
+static float delta_history[SPEED_MAX_WINDOW];
 
-/* 下一个写入位置 */
-static uint16_t delta_history_index = 0U;
+static uint16_t history_index = 0U;
 
-/* 当前有效数据数量 */
-static uint16_t delta_history_count = 0U;
+static uint16_t history_count = 0U;
 
-/* 上一次机械角度 */
 static float last_mechanical_angle = 0.0f;
 
-/* 角度初始化标志 */
 static uint8_t angle_initialized = 0U;
 
-/* 当前测速窗口 */
-static uint8_t speed_window_count = SPEED_MAX_WINDOW;
-
 
 /* ============================================================
- * 11. 快速扰动模式
- * ============================================================ */
-
-static uint8_t speed_fast_mode = 0U;
-
-static uint16_t speed_fast_exit_count = 0U;
-
-
-/* ============================================================
- * 12. 基础限幅
+ * 5. 基础数学函数
  * ============================================================ */
 
 static float Speed_Clamp(float value,
@@ -258,24 +173,14 @@ static float Speed_Clamp(float value,
                          float max_value)
 {
     if (value > max_value)
-    {
         return max_value;
-    }
 
     if (value < min_value)
-    {
         return min_value;
-    }
 
     return value;
 }
 
-
-/* ============================================================
- * 13. 线性插值
- *
- * result = a + (b - a) * ratio
- * ============================================================ */
 
 static float Speed_Lerp(float a,
                         float b,
@@ -285,294 +190,184 @@ static float Speed_Lerp(float a,
 }
 
 
-/* ============================================================
- * 14. 角度跨越处理
- *
- * 相邻角度差限制到 -PI ~ PI。
- *
- * 例如：
- *
- * 359° -> 1°
- *
- * 原始差值：-358°
- * 修正差值：+2°
- *
- * ============================================================ */
-
-static float Speed_WrapError(float error)
+/**
+ * @brief 处理机械角度跨圈
+ */
+static float Speed_WrapDelta(float delta)
 {
-    if (error > SPEED_PI)
+    if (delta > SPEED_PI)
     {
-        error -= SPEED_TWO_PI;
+        delta -= SPEED_TWO_PI;
     }
-    else if (error < -SPEED_PI)
+    else if (delta < -SPEED_PI)
     {
-        error += SPEED_TWO_PI;
+        delta += SPEED_TWO_PI;
     }
 
-    return error;
+    return delta;
 }
 
 
 /* ============================================================
- * 15. 根据目标速度计算PI参数
+ * 6. 根据目标速度获取参数
  *
- * 使用相邻两个参数节点进行线性插值。
+ * 相邻节点线性插值。
+ * 正转和反转共用一套参数。
  *
- * 不直接根据实际速度切换PI，
- * 防止外部扰动造成参数反复变化。
- *
+ * 每次更新重新读取全局参数表，
+ * 支持Keil在线修改。
  * ============================================================ */
 
-static void Speed_CalcTargetParam(
-    float target_speed,
-    SpeedParam_t *result)
+static uint8_t Speed_UpdateParam(float target_speed)
 {
     uint16_t i;
 
     float speed;
     float ratio;
 
-    const SpeedParam_t *left;
-    const SpeedParam_t *right;
+    SpeedParam_t left;
+    SpeedParam_t right;
 
-    /* 正反转共用同一套PI参数 */
     speed = fabsf(target_speed);
 
-    /* 小于最低速度节点 */
-    if (speed <= speed_param_table[0].speed)
+    /* 默认使用第一个参数节点 */
+    speed_param = speed_param_table[0];
+
+    if (speed > speed_param.speed)
     {
-        *result = speed_param_table[0];
-        result->speed = speed;
-
-        return;
-    }
-
-    /* 大于最高速度节点 */
-    if (speed >=
-        speed_param_table[SPEED_PARAM_COUNT - 1U].speed)
-    {
-        *result =
-            speed_param_table[SPEED_PARAM_COUNT - 1U];
-
-        result->speed = speed;
-
-        return;
-    }
-
-    /* 查找目标速度所在的两个参数节点 */
-    for (i = 0U; i < SPEED_PARAM_COUNT - 1U; i++)
-    {
-        left = &speed_param_table[i];
-
-        right = &speed_param_table[i + 1U];
-
-        if (speed >= left->speed &&
-            speed <= right->speed)
+        for (i = 0U; i < SPEED_PARAM_COUNT - 1U; i++)
         {
-            ratio =
-                (speed - left->speed) /
-                (right->speed - left->speed);
+            left = speed_param_table[i];
+            right = speed_param_table[i + 1U];
 
-            result->speed = speed;
+            /* 防止在线修改速度节点时出现除零 */
+            if (!(right.speed > left.speed))
+            {
+                return 0U;
+            }
 
-            /* Kp插值 */
-            result->kp = Speed_Lerp(
-                left->kp,
-                right->kp,
-                ratio
-            );
+            if (speed <= right.speed)
+            {
+                ratio =
+                    (speed - left.speed) /
+                    (right.speed - left.speed);
 
-            /* Ki插值 */
-            result->ki = Speed_Lerp(
-                left->ki,
-                right->ki,
-                ratio
-            );
+                ratio = Speed_Clamp(
+                    ratio, 0.0f, 1.0f
+                );
 
-            /* Iq限幅插值 */
-            result->iq_limit = Speed_Lerp(
-                left->iq_limit,
-                right->iq_limit,
-                ratio
-            );
+                speed_param.kp = Speed_Lerp(
+                    left.kp,
+                    right.kp,
+                    ratio
+                );
 
-            /* 积分限幅插值 */
-            result->integral_limit = Speed_Lerp(
-                left->integral_limit,
-                right->integral_limit,
-                ratio
-            );
+                speed_param.ki = Speed_Lerp(
+                    left.ki,
+                    right.ki,
+                    ratio
+                );
 
-            /* 测速窗口插值 */
-            result->window_ms = Speed_Lerp(
-                left->window_ms,
-                right->window_ms,
-                ratio
-            );
+                speed_param.iq_limit = Speed_Lerp(
+                    left.iq_limit,
+                    right.iq_limit,
+                    ratio
+                );
 
-            return;
+                speed_param.window_ms = Speed_Lerp(
+                    left.window_ms,
+                    right.window_ms,
+                    ratio
+                );
+
+                break;
+            }
+
+            /* 超过当前节点时使用右侧参数 */
+            speed_param = right;
         }
     }
 
-    /* 默认保护 */
-    *result = speed_param_table[0];
+    speed_param.speed = speed;
+
+    /* 在线调参合法性检查 */
+    if (!isfinite(speed_param.kp) ||
+        !isfinite(speed_param.ki) ||
+        !isfinite(speed_param.iq_limit) ||
+        !isfinite(speed_param.window_ms) ||
+        speed_param.kp < 0.0f ||
+        speed_param.ki < 0.0f)
+    {
+        return 0U;
+    }
+
+    /* Iq限幅保护 */
+    speed_param.iq_limit = Speed_Clamp(
+        speed_param.iq_limit,
+        0.0f,
+        SPEED_IQ_MAX_LIMIT
+    );
+
+    /* 测速窗口保护 */
+    speed_param.window_ms = Speed_Clamp(
+        speed_param.window_ms,
+        1.0f,
+        (float)SPEED_MAX_WINDOW
+    );
+
+    /* 转换为实际窗口采样数量 */
+    speed_window_count =
+        (uint8_t)(speed_param.window_ms + 0.5f);
+
+    return 1U;
 }
 
 
 /* ============================================================
- * 16. 更新当前实际PI参数
- *
- * Kp/Ki平滑过渡；
- * 限幅减小时立即生效；
- * 限幅增大时平滑过渡。
- *
- * ============================================================ */
-
-static void Speed_UpdatePIParam(float target_speed)
-{
-    /* 计算目标参数 */
-    Speed_CalcTargetParam(
-        target_speed,
-        &speed_target_param
-    );
-
-    /* Kp平滑过渡 */
-    speed_active_param.kp +=
-        SPEED_GAIN_ALPHA *
-        (speed_target_param.kp -
-         speed_active_param.kp);
-
-    /* Ki平滑过渡 */
-    speed_active_param.ki +=
-        SPEED_GAIN_ALPHA *
-        (speed_target_param.ki -
-         speed_active_param.ki);
-
-    /* ========================================================
-     * Iq限幅管理
-     * ======================================================== */
-
-    if (speed_target_param.iq_limit <
-        speed_active_param.iq_limit)
-    {
-        speed_active_param.iq_limit =
-            speed_target_param.iq_limit;
-    }
-    else
-    {
-        speed_active_param.iq_limit +=
-            SPEED_GAIN_ALPHA *
-            (speed_target_param.iq_limit -
-             speed_active_param.iq_limit);
-    }
-
-    /* ========================================================
-     * 积分限幅管理
-     * ======================================================== */
-
-    if (speed_target_param.integral_limit <
-        speed_active_param.integral_limit)
-    {
-        speed_active_param.integral_limit =
-            speed_target_param.integral_limit;
-    }
-    else
-    {
-        speed_active_param.integral_limit +=
-            SPEED_GAIN_ALPHA *
-            (speed_target_param.integral_limit -
-             speed_active_param.integral_limit);
-    }
-
-    /* 测速窗口平滑过渡 */
-    speed_active_param.window_ms +=
-        SPEED_GAIN_ALPHA *
-        (speed_target_param.window_ms -
-         speed_active_param.window_ms);
-
-    /* 更新当前速度节点 */
-    speed_active_param.speed =
-        speed_target_param.speed;
-
-    /* 同步PI结构体 */
-    speed_pi.kp =
-        speed_active_param.kp;
-
-    speed_pi.ki =
-        speed_active_param.ki;
-
-    speed_pi.output_max =
-        speed_active_param.iq_limit;
-
-    speed_pi.output_min =
-        -speed_active_param.iq_limit;
-
-    /* 防止历史积分超过新的积分限幅 */
-    speed_pi.integral = Speed_Clamp(
-        speed_pi.integral,
-        -speed_active_param.integral_limit,
-         speed_active_param.integral_limit
-    );
-}
-
-
-/* ============================================================
- * 17. 保存机械角度增量
+ * 7. 保存机械角度增量
  *
  * 每1ms调用一次。
- *
  * ============================================================ */
 
-static uint8_t Speed_PushAngle(float mechanical_angle)
+static uint8_t Speed_PushAngle(float angle)
 {
-    float delta_angle;
+    float delta;
 
-    /* 首次读取机械角度 */
+    /* 首次读取角度 */
     if (!angle_initialized)
     {
-        last_mechanical_angle =
-            mechanical_angle;
+        last_mechanical_angle = angle;
 
         angle_initialized = 1U;
 
         return 0U;
     }
 
-    /* 相邻机械角度差 */
-    delta_angle =
-        mechanical_angle -
-        last_mechanical_angle;
+    /* 计算相邻角度增量 */
+    delta = angle - last_mechanical_angle;
 
-    /* 处理0/2PI跨越 */
-    delta_angle =
-        Speed_WrapError(delta_angle);
+    /* 跨圈处理及方向修正 */
+    delta = Speed_WrapDelta(delta);
 
-    /* 统一速度方向 */
-    delta_angle *= SPEED_DIRECTION;
+    delta *= MOTOR_PHASE_DIRECTION;
 
-    /* 更新上一次角度 */
-    last_mechanical_angle =
-        mechanical_angle;
+    last_mechanical_angle = angle;
 
-    /* 保存角度增量 */
-    delta_history[delta_history_index] =
-        delta_angle;
+    /* 保存增量 */
+    delta_history[history_index] = delta;
 
-    /* 更新有效数量 */
-    if (delta_history_count <
-        SPEED_HISTORY_SIZE)
+    /* 环形缓存 */
+    history_index++;
+
+    if (history_index >= SPEED_MAX_WINDOW)
     {
-        delta_history_count++;
+        history_index = 0U;
     }
 
-    /* 更新环形缓存索引 */
-    delta_history_index++;
-
-    if (delta_history_index >=
-        SPEED_HISTORY_SIZE)
+    /* 有效数据数量 */
+    if (history_count < SPEED_MAX_WINDOW)
     {
-        delta_history_index = 0U;
+        history_count++;
     }
 
     return 1U;
@@ -580,43 +375,33 @@ static uint8_t Speed_PushAngle(float mechanical_angle)
 
 
 /* ============================================================
- * 18. 计算指定窗口内的平均速度
- *
- * 累计最近N次角度变化量：
+ * 8. 计算窗口平均速度
  *
  * omega = sum(delta_angle) / (N * dt)
  *
- * 避免整个窗口跨越半圈造成方向误判。
- *
+ * 支持动态测速窗口，不受整圈跨越影响。
  * ============================================================ */
 
 static float Speed_CalcWindowSpeed(uint16_t window)
 {
     uint16_t i;
-    uint16_t index;
+
+    uint16_t index = history_index;
 
     float delta_sum = 0.0f;
-    float window_dt;
 
     if (window == 0U ||
-        window > SPEED_HISTORY_SIZE)
+        window > history_count)
     {
         return 0.0f;
     }
 
-    if (delta_history_count < window)
-    {
-        return 0.0f;
-    }
-
-    /* 从最近一次写入位置开始 */
-    index = delta_history_index;
-
+    /* 从最新数据开始向前累计 */
     for (i = 0U; i < window; i++)
     {
         if (index == 0U)
         {
-            index = SPEED_HISTORY_SIZE;
+            index = SPEED_MAX_WINDOW;
         }
 
         index--;
@@ -624,512 +409,353 @@ static float Speed_CalcWindowSpeed(uint16_t window)
         delta_sum += delta_history[index];
     }
 
-    /* 窗口实际时间 */
-    window_dt =
-        (float)window * SPEED_LOOP_DT;
-
-    return delta_sum / window_dt;
+    return delta_sum /
+           ((float)window * SPEED_LOOP_DT);
 }
 
 
 /* ============================================================
- * 19. 快速扰动模式更新
+ * 9. 速度低通滤波
  *
- * 只改变测速窗口及滤波参数。
+ * 控制滤波：10ms
+ * 显示滤波：500ms
  *
- * 不改变由目标速度决定的PI参数。
- *
+ * 显示速度不参与PI。
  * ============================================================ */
 
-static void Speed_UpdateFastMode(float target_speed)
+static void Speed_FilterUpdate(float raw_speed)
 {
-    float fast_error;
-
-    if (delta_history_count <
-        SPEED_FAST_WINDOW)
+    if (!filter_initialized)
     {
+        actual_speed_rad_s = raw_speed;
+
+        display_speed_rad_s = raw_speed;
+
+        filter_initialized = 1U;
+
         return;
     }
 
-    /* 计算10ms快速测速 */
-    speed_fast_rad_s =
-        Speed_CalcWindowSpeed(
-            SPEED_FAST_WINDOW
-        );
+    /* 控制速度低通滤波 */
+    actual_speed_rad_s +=
+        SPEED_FILTER_ALPHA *
+        (raw_speed - actual_speed_rad_s);
 
-    /* 与目标速度比较 */
-    fast_error = fabsf(
-        target_speed -
-        speed_fast_rad_s
-    );
+#if SPEED_DISPLAY_ENABLE
 
-    /* 尚未进入快速模式 */
-    if (!speed_fast_mode)
-    {
-        if (fast_error >
-            SPEED_FAST_ENTER_ERROR)
-        {
-            speed_fast_mode = 1U;
+    /* 显示速度低通滤波 */
+    display_speed_rad_s +=
+        SPEED_DISPLAY_ALPHA *
+        (raw_speed - display_speed_rad_s);
 
-            speed_fast_exit_count = 0U;
-        }
-    }
-    else
-    {
-        /* 已经进入快速模式 */
-        if (fast_error <
-            SPEED_FAST_EXIT_ERROR)
-        {
-            if (speed_fast_exit_count <
-                SPEED_FAST_EXIT_COUNT)
-            {
-                speed_fast_exit_count++;
-            }
+#else
 
-            /* 连续稳定60ms后退出 */
-            if (speed_fast_exit_count >=
-                SPEED_FAST_EXIT_COUNT)
-            {
-                speed_fast_mode = 0U;
+    display_speed_rad_s = actual_speed_rad_s;
 
-                speed_fast_exit_count = 0U;
-            }
-        }
-        else
-        {
-            speed_fast_exit_count = 0U;
-        }
-    }
+#endif
 }
 
 
 /* ============================================================
- * 20. 速度环专用PI
+ * 10. 速度环PI
  *
  * 1. 比例计算
- * 2. 候选积分
- * 3. 独立积分限幅
+ * 2. 积分计算
+ * 3. 积分限幅
  * 4. 条件积分抗饱和
  * 5. Iq输出限幅
  *
- * 不修改通用PI_Update，
- * 不影响FOC电流环。
- *
+ * 保留原版本的积分边界处理思想：
+ * 未饱和时允许积分增长到输出边界；
+ * 已饱和时只允许解除饱和方向的积分。
  * ============================================================ */
 
 static float Speed_PI_Update(float error)
 {
-    float proportional;
+    float p;
 
     float integral_new;
-
-    float integral_delta;
 
     float output_old;
     float output_new;
 
-    float integral_limit;
-    float iq_limit;
+    float limit = speed_param.iq_limit;
 
-    integral_limit =
-        speed_active_param.integral_limit;
+    /* 比例项 */
+    p = speed_param.kp * error;
 
-    iq_limit =
-        speed_active_param.iq_limit;
+    /* 历史积分限幅 */
+    speed_integral = Speed_Clamp(
+        speed_integral,
+        -limit,
+         limit
+    );
 
-    /* ========================================================
-     * 1. 比例项
-     * ======================================================== */
+    /* 当前未限幅输出 */
+    output_old = p + speed_integral;
 
-    proportional =
-        speed_pi.kp * error;
-
-    /* ========================================================
-     * 2. 当前未限幅输出
-     * ======================================================== */
-
-    output_old =
-        proportional +
-        speed_pi.integral;
-
-    /* ========================================================
-     * 3. 候选积分
-     * ======================================================== */
-
+    /* 候选积分 */
     integral_new =
-        speed_pi.integral +
-        speed_pi.ki *
+        speed_integral +
+        speed_param.ki *
         error *
         SPEED_LOOP_DT;
 
-    /* ========================================================
-     * 4. 独立积分限幅
-     * ======================================================== */
-
     integral_new = Speed_Clamp(
         integral_new,
-        -integral_limit,
-         integral_limit
+        -limit,
+         limit
     );
 
-    /* 本次积分的实际变化量 */
-    integral_delta =
-        integral_new -
-        speed_pi.integral;
-
     /* 候选输出 */
-    output_new =
-        proportional +
-        integral_new;
+    output_new = p + integral_new;
 
-    /* ========================================================
-     * 5. 条件积分抗饱和
-     *
-     * 如果当前已经饱和：
-     * 只允许积分向解除饱和的方向变化。
-     *
-     * 如果尚未饱和：
-     * 允许积分增长到输出边界。
-     * ======================================================== */
-
-    if (output_old >= iq_limit)
+    /* 正向饱和 */
+    if (output_old >= limit)
     {
-        /* 正向饱和，只允许减小积分 */
-        if (integral_delta < 0.0f)
+        /* 只允许积分减小 */
+        if (integral_new < speed_integral)
         {
-            speed_pi.integral =
-                integral_new;
+            speed_integral = integral_new;
         }
     }
-    else if (output_old <= -iq_limit)
+    /* 负向饱和 */
+    else if (output_old <= -limit)
     {
-        /* 负向饱和，只允许增大积分 */
-        if (integral_delta > 0.0f)
+        /* 只允许积分增大 */
+        if (integral_new > speed_integral)
         {
-            speed_pi.integral =
-                integral_new;
+            speed_integral = integral_new;
         }
     }
+    /* 当前未饱和 */
     else
     {
-        /* 当前未饱和 */
-
-        if (output_new > iq_limit)
+        /* 限制积分到输出边界 */
+        if (output_new > limit)
         {
-            integral_new =
-                iq_limit - proportional;
+            integral_new = limit - p;
         }
-        else if (output_new < -iq_limit)
+        else if (output_new < -limit)
         {
-            integral_new =
-                -iq_limit - proportional;
+            integral_new = -limit - p;
         }
 
-        speed_pi.integral = Speed_Clamp(
+        speed_integral = Speed_Clamp(
             integral_new,
-            -integral_limit,
-             integral_limit
+            -limit,
+             limit
         );
     }
 
-    /* ========================================================
-     * 6. 最终输出
-     * ======================================================== */
-
-    output_new =
-        proportional +
-        speed_pi.integral;
-
+    /* 最终Iq输出 */
     return Speed_Clamp(
-        output_new,
-        -iq_limit,
-         iq_limit
+        p + speed_integral,
+        -limit,
+         limit
     );
 }
 
 
 /* ============================================================
- * 21. 清空速度控制器内部状态
+ * 11. 清空控制器内部状态
  *
- * 不清除目标速度。
- *
+ * 不修改目标速度及全局参数表。
  * ============================================================ */
 
-static void SpeedController_ClearState(void)
+static void Speed_ClearState(void)
 {
+    speed_integral = 0.0f;
+
     speed_raw_rad_s = 0.0f;
 
-    speed_fast_rad_s = 0.0f;
-
     actual_speed_rad_s = 0.0f;
+
+    display_speed_rad_s = 0.0f;
 
     speed_error_rad_s = 0.0f;
 
     iq_ref_output = 0.0f;
 
-    /* 清空历史角度增量状态 */
-    delta_history_index = 0U;
+    history_index = 0U;
 
-    delta_history_count = 0U;
+    history_count = 0U;
 
-    /* 清空角度状态 */
     last_mechanical_angle = 0.0f;
 
     angle_initialized = 0U;
 
-    /* 清空滤波状态 */
-    speed_filter_initialized = 0U;
+    filter_initialized = 0U;
 
-    /* 清空快速模式 */
-    speed_fast_mode = 0U;
+    speed_param = speed_param_table[0];
 
-    speed_fast_exit_count = 0U;
-
-    /* 恢复默认参数 */
-    speed_target_param =
-        speed_param_table[0];
-
-    speed_active_param =
-        speed_param_table[0];
-
-    speed_window_count =
-        (uint8_t)speed_active_param.window_ms;
-
-    /* 初始化PI并清空积分 */
-    PI_Init(
-        &speed_pi,
-        speed_active_param.kp,
-        speed_active_param.ki,
-        -speed_active_param.iq_limit,
-         speed_active_param.iq_limit
-    );
+    speed_window_count = 30U;
 }
 
 
 /* ============================================================
- * 22. 初始化
+ * 12. 初始化
  * ============================================================ */
 
 void SpeedController_Init(void)
 {
     target_speed_rad_s = 0.0f;
 
-    SpeedController_ClearState();
+    speed_was_running = 0U;
 
-    FOC_SetCurrentRef(
-        0.0f,
-        0.0f
-    );
+    Speed_ClearState();
+
+    FOC_SetCurrentRef(0.0f, 0.0f);
 }
 
 
 /* ============================================================
- * 23. 复位
+ * 13. 复位
  *
- * 建议在电机停止状态下调用。
- *
+ * 建议在停止速度环更新后调用。
  * ============================================================ */
 
 void SpeedController_Reset(void)
 {
     target_speed_rad_s = 0.0f;
 
-    SpeedController_ClearState();
+    speed_was_running = 0U;
 
-    FOC_SetCurrentRef(
-        0.0f,
-        0.0f
-    );
+    Speed_ClearState();
+
+    FOC_SetCurrentRef(0.0f, 0.0f);
 }
 
 
 /* ============================================================
- * 24. 设置目标机械速度
- *
- * 单位：rad/s
- *
+ * 14. 设置目标机械速度
  * ============================================================ */
 
 void SpeedController_SetTargetRadS(float speed_rad_s)
 {
-    /* 防止NaN或Inf */
     if (!isfinite(speed_rad_s))
     {
         speed_rad_s = 0.0f;
     }
 
-    target_speed_rad_s =
-        speed_rad_s;
+    target_speed_rad_s = speed_rad_s;
 }
 
 
 /* ============================================================
- * 25. 速度环更新
+ * 15. 速度环更新
  *
  * 调用频率：1kHz
  *
+ * 流程：
+ * 1. 检查运行状态
+ * 2. 获取机械角度
+ * 3. 更新分段参数
+ * 4. 保存机械角度增量
+ * 5. 窗口测速
+ * 6. 速度滤波
+ * 7. PI计算
+ * 8. 更新FOC电流参考值
  * ============================================================ */
 
 void SpeedController_Update(void)
 {
-    float mechanical_angle;
-
     float target_speed;
 
-    float filter_alpha;
-
-    float window_float;
-
-    uint8_t normal_window;
+    float mechanical_angle;
 
     /* ========================================================
-     * 1. 检查电机状态
+     * 1. 检查电机运行状态
      * ======================================================== */
 
     if (!Motor_IsRunning())
     {
-        SpeedController_ClearState();
+        /* 只在运行到停止的切换时清空状态 */
+        if (speed_was_running)
+        {
+            Speed_ClearState();
 
-        FOC_SetCurrentRef(
-            0.0f,
-            0.0f
-        );
+            speed_was_running = 0U;
+        }
+
+        FOC_SetCurrentRef(0.0f, 0.0f);
 
         return;
     }
 
-    /* ========================================================
-     * 2. 获取本次目标速度
-     * ======================================================== */
-
-    target_speed =
-        target_speed_rad_s;
+    speed_was_running = 1U;
 
     /* ========================================================
-     * 3. 获取Motor保存的机械角度
+     * 2. 获取目标速度及机械角度
      * ======================================================== */
 
-    mechanical_angle =
-        Motor_GetMechanicalAngle();
+    target_speed = target_speed_rad_s;
 
-    /* ========================================================
-     * 4. 角度合法性检查
-     * ======================================================== */
+    mechanical_angle = Motor_GetMechanicalAngle();
 
+    /* 角度合法性检查 */
     if (!isfinite(mechanical_angle) ||
         mechanical_angle < 0.0f ||
         mechanical_angle >= SPEED_TWO_PI)
     {
-        SpeedController_ClearState();
+        Speed_ClearState();
 
-        FOC_SetCurrentRef(
-            0.0f,
-            0.0f
-        );
+        FOC_SetCurrentRef(0.0f, 0.0f);
 
         return;
     }
 
     /* ========================================================
-     * 5. 保存相邻机械角度增量
+     * 3. 更新分段PI参数
      * ======================================================== */
 
-    if (!Speed_PushAngle(
-            mechanical_angle))
+    if (!Speed_UpdateParam(target_speed))
     {
-        FOC_SetCurrentRef(
-            0.0f,
-            0.0f
-        );
+        Speed_ClearState();
+
+        FOC_SetCurrentRef(0.0f, 0.0f);
 
         return;
     }
 
     /* ========================================================
-     * 6. 更新分段PI参数
-     *
-     * 目标速度确定参数节点；
-     * 线性插值计算目标参数；
-     * 平滑过渡更新实际参数。
+     * 4. 保存机械角度增量
      * ======================================================== */
 
-    Speed_UpdatePIParam(
-        target_speed
-    );
-
-    /* ========================================================
-     * 7. 计算正常测速窗口
-     * ======================================================== */
-
-    window_float = Speed_Clamp(
-        speed_active_param.window_ms,
-        1.0f,
-        (float)SPEED_MAX_WINDOW
-    );
-
-    /* 四舍五入 */
-    normal_window =
-        (uint8_t)(window_float + 0.5f);
-
-    /* ========================================================
-     * 8. 更新快速扰动模式
-     * ======================================================== */
-
-    Speed_UpdateFastMode(
-        target_speed
-    );
-
-    /* ========================================================
-     * 9. 确定实际测速窗口
-     * ======================================================== */
-
-    speed_window_count =
-        normal_window;
-
-    if (speed_fast_mode)
+    if (!Speed_PushAngle(mechanical_angle))
     {
-        if (speed_window_count >
-            SPEED_FAST_WINDOW)
-        {
-            speed_window_count =
-                SPEED_FAST_WINDOW;
-        }
+        FOC_SetCurrentRef(0.0f, 0.0f);
+
+        return;
     }
 
     /* ========================================================
-     * 10. 等待有效角度增量数据
-     *
-     * 启动时可能还没有完整窗口。
+     * 5. 等待测速窗口有效
      * ======================================================== */
 
-    if (delta_history_count <
-        speed_window_count)
+    if (history_count < speed_window_count)
     {
+        speed_integral = 0.0f;
+
         speed_raw_rad_s = 0.0f;
 
         actual_speed_rad_s = 0.0f;
+
+        display_speed_rad_s = 0.0f;
 
         speed_error_rad_s = 0.0f;
 
         iq_ref_output = 0.0f;
 
-        speed_filter_initialized = 0U;
+        filter_initialized = 0U;
 
-        PI_Reset(&speed_pi);
-
-        FOC_SetCurrentRef(
-            0.0f,
-            0.0f
-        );
+        FOC_SetCurrentRef(0.0f, 0.0f);
 
         return;
     }
 
     /* ========================================================
-     * 11. 计算原始机械速度
-     *
-     * SPEED_DIRECTION已经在角度增量中处理。
-     * 此处不能重复乘方向系数。
+     * 6. 计算机械速度
      * ======================================================== */
 
     speed_raw_rad_s =
@@ -1138,103 +764,38 @@ void SpeedController_Update(void)
         );
 
     /* ========================================================
-     * 12. 选择滤波参数
+     * 7. 速度滤波
      * ======================================================== */
 
-    if (speed_fast_mode)
-    {
-        filter_alpha =
-            SPEED_FILTER_ALPHA_FAST;
-    }
-    else
-    {
-        filter_alpha =
-            SPEED_FILTER_ALPHA_NORMAL;
-    }
+    Speed_FilterUpdate(speed_raw_rad_s);
 
     /* ========================================================
-     * 13. 一阶低通滤波
-     * ======================================================== */
-
-    if (!speed_filter_initialized)
-    {
-        actual_speed_rad_s =
-            speed_raw_rad_s;
-
-        speed_filter_initialized = 1U;
-    }
-    else
-    {
-        actual_speed_rad_s +=
-            filter_alpha *
-            (speed_raw_rad_s -
-             actual_speed_rad_s);
-    }
-
-    /* ========================================================
-     * 14. 计算速度误差
+     * 8. 计算速度误差
      * ======================================================== */
 
     speed_error_rad_s =
-        target_speed -
-        actual_speed_rad_s;
+        target_speed - actual_speed_rad_s;
 
     /* ========================================================
-     * 15. 执行速度PI
+     * 9. 速度PI计算
      * ======================================================== */
 
     iq_ref_output =
-        Speed_PI_Update(
-            speed_error_rad_s
-        );
+        Speed_PI_Update(speed_error_rad_s);
 
     /* ========================================================
-     * 16. 更新FOC电流环参考
-     *
-     * Id_ref = 0
-     * Iq_ref = 速度PI输出
+     * 10. 更新FOC电流参考
      * ======================================================== */
 
     FOC_SetCurrentRef(
         0.0f,
         iq_ref_output
-				
     );
 }
 
 
 /* ============================================================
- * 26. 获取滤波后的实际机械速度
- * ============================================================ */
-
-float SpeedController_GetSpeedRadS(void)
-{
-    return actual_speed_rad_s;
-}
-
-
-/* ============================================================
- * 27. 获取原始窗口测速
- * ============================================================ */
-
-float SpeedController_GetRawSpeedRadS(void)
-{
-    return speed_raw_rad_s;
-}
-
-
-/* ============================================================
- * 28. 获取快速测速
- * ============================================================ */
-
-float SpeedController_GetFastSpeedRadS(void)
-{
-    return speed_fast_rad_s;
-}
-
-
-/* ============================================================
- * 29. 获取目标速度
+ * 16. 基础反馈接口
  * ============================================================ */
 
 float SpeedController_GetTargetRadS(void)
@@ -1243,9 +804,23 @@ float SpeedController_GetTargetRadS(void)
 }
 
 
-/* ============================================================
- * 30. 获取Iq参考输出
- * ============================================================ */
+float SpeedController_GetSpeedRadS(void)
+{
+    return actual_speed_rad_s;
+}
+
+
+float SpeedController_GetRawSpeedRadS(void)
+{
+    return speed_raw_rad_s;
+}
+
+
+float SpeedController_GetDisplaySpeedRadS(void)
+{
+    return display_speed_rad_s;
+}
+
 
 float SpeedController_GetIqRef(void)
 {
@@ -1253,29 +828,35 @@ float SpeedController_GetIqRef(void)
 }
 
 
-/* ============================================================
- * 31. 获取速度误差
- * ============================================================ */
-
 float SpeedController_GetError(void)
 {
     return speed_error_rad_s;
 }
 
 
-/* ============================================================
- * 32. 获取PI积分
- * ============================================================ */
-
 float SpeedController_GetIntegral(void)
 {
-    return speed_pi.integral;
+    return speed_integral;
 }
 
 
-/* ============================================================
- * 33. 获取当前测速窗口
- * ============================================================ */
+float SpeedController_GetKp(void)
+{
+    return speed_param.kp;
+}
+
+
+float SpeedController_GetKi(void)
+{
+    return speed_param.ki;
+}
+
+
+float SpeedController_GetIqLimit(void)
+{
+    return speed_param.iq_limit;
+}
+
 
 uint8_t SpeedController_GetWindowMs(void)
 {
@@ -1283,41 +864,3 @@ uint8_t SpeedController_GetWindowMs(void)
 }
 
 
-/* ============================================================
- * 34. 获取快速扰动模式
- * ============================================================ */
-
-uint8_t SpeedController_GetFastMode(void)
-{
-    return speed_fast_mode;
-}
-
-
-/* ============================================================
- * 35. 获取实际Kp
- * ============================================================ */
-
-float SpeedController_GetKp(void)
-{
-    return speed_active_param.kp;
-}
-
-
-/* ============================================================
- * 36. 获取实际Ki
- * ============================================================ */
-
-float SpeedController_GetKi(void)
-{
-    return speed_active_param.ki;
-}
-
-
-/* ============================================================
- * 37. 获取当前Iq限幅
- * ============================================================ */
-
-float SpeedController_GetIqLimit(void)
-{
-    return speed_active_param.iq_limit;
-}

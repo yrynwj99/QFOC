@@ -2,6 +2,8 @@
 #include "adc.h"
 #include <stdio.h>
 #include "motor.h"
+#include "qfoc.h"
+
 
 /* ADC DMA缓冲区 */
 static volatile uint16_t adc_buffer[2];
@@ -23,7 +25,8 @@ volatile float g_i_w = 0.0f;
 
 volatile uint8_t adc_data_ready = 0;
 
-#define CURRENT_FILTER_ALPHA 0.3f
+
+#define CURRENT_FILTER_ALPHA  0.3f
 
 /* IIR滤波状态 */
 static float iir_u = 0.0f;
@@ -32,18 +35,21 @@ static float iir_v = 0.0f;
 /* 首次滤波标志 */
 static uint8_t current_filter_initialized = 0;
 
+
+
+
 // 转换系数： ADC码值 → 电流(A)
 // 推导: V_adc = (ADC/4095)*3.3
 //       I = (V_adc - 1.65) / (50 * 0.01) = (V_adc - 1.65) / 0.5
 // 代入: I = (ADC - offset) * 3.3 / 4095 / 0.5
 //      = (ADC - offset) * 3.3 / 2047
-#define ADC_TO_CURRENT_FACTOR (3.3f / 2047.0f)
+#define ADC_TO_CURRENT_FACTOR  (3.3f / 2047.0f)
 
 // 初始化：启动 ADC 的 DMA 循环模式
 void CurrentSense_Init(void)
 {
     // 启动 ADC1 的 DMA 循环采样，一共 2 个通道
-    HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_buffer, 2);
+    HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_buffer, 2);
 }
 
 // 零电流校准：必须在电机不通电（占空比 50% 且不旋转）时调用
@@ -111,18 +117,22 @@ void CurrentSense_CalibrateOffset(void)
     printf("Offset V = %.3f\r\n", offset_v);
 }
 
+
+
 void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
 {
     if (hadc->Instance != ADC1)
         return;
-
-    static uint32_t adc_irq_cnt = 0;
-    adc_irq_cnt++;
-    if (adc_irq_cnt >= 20000)
-    {
-        // printf("adc 1s..\r\n");
-        adc_irq_cnt = 0;
-    }
+		
+		
+			static uint32_t adc_irq_cnt = 0;
+			adc_irq_cnt++; 
+			if(adc_irq_cnt >= 20000)
+			{
+				//printf("adc 1s..\r\n");
+				adc_irq_cnt = 0;
+			}
+			
 
     /* DMA已经完成两个Rank的转换 */
     uint16_t raw_u = adc_buffer[0];
@@ -136,17 +146,22 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
     __DMB();
 
     adc_sample_seq++;
-
-    if (adc_data_ready != 2)
-        adc_data_ready = 1;
+		if(adc_data_ready!=2)
+				adc_data_ready = 1;
 
     /* 每组ADC数据完成后，只计算一次 */
-    if (adc_data_ready == 2)
+    if (adc_data_ready==2)
     {
-        // Motor_Update();
-        Motor_UpdateOpenLoopSVPWM();
+			QFOC_Update();
+			//Motor_UpdateOpenLoopSVPWM();
+			
+			//Motor_Update1();
     }
+		
+		
 }
+
+
 
 void CurrentSense_GetCurrents(float *iu,
                               float *iv,
@@ -170,13 +185,11 @@ void CurrentSense_GetCurrents(float *iu,
     g_i_v = iv_val;
     g_i_w = iw_val;
 
-    if (iu)
-        *iu = iu_val;
-    if (iv)
-        *iv = iv_val;
-    if (iw)
-        *iw = iw_val;
+    if (iu) *iu = iu_val;
+    if (iv) *iv = iv_val;
+    if (iw) *iw = iw_val;
 }
+
 
 /* ============================================================
  * 电流一阶 IIR 低通滤波
@@ -192,6 +205,9 @@ void CurrentSense_GetCurrents(float *iu,
  * 推荐先测试0.4
  * ============================================================ */
 
+
+
+
 /* ============================================================
  * 获取三相电流
  *
@@ -202,12 +218,12 @@ void CurrentSense_GetCurrents(float *iu,
  * Iu + Iv + Iw = 0
  * ============================================================ */
 
-// void CurrentSense_GetCurrents(float *iu,
-//                              float *iv,
-//                              float *iw)
+//void CurrentSense_GetCurrents(float *iu,
+//                             float *iv,
+//                             float *iw)
 //{
-//     /* 1. 获取ADC快照 */
-//     uint32_t sample = adc_pair_snapshot;
+//    /* 1. 获取ADC快照 */
+//    uint32_t sample = adc_pair_snapshot;
 
 //    uint16_t raw_u = (uint16_t)(sample & 0xFFFFU);
 //    uint16_t raw_v = (uint16_t)(sample >> 16);
@@ -217,8 +233,8 @@ void CurrentSense_GetCurrents(float *iu,
 
 //		float raw_iu = -diff_u * ADC_TO_CURRENT_FACTOR;
 //		float raw_iv = -diff_v * ADC_TO_CURRENT_FACTOR;
-//
-//
+//	
+//	
 
 //    /* 4. 一阶IIR滤波 */
 //    if (!current_filter_initialized)

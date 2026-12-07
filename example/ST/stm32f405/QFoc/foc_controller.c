@@ -1,17 +1,14 @@
-
 /**
  * @file    foc_controller.c
  * @brief   FOC D/Q轴电流闭环控制器实现
  *
- * @author  YangQingfeng 
+ * @author  YangQingfeng
  * @date    2026
- * @version 1.0.0
+ * @version 1.1.0
  *
  * @copyright Copyright (c) 2026 <清风嵌入式>
  * @license <开源许可证>
  */
-
-
 
 #include "foc_controller.h"
 #include "foc_config.h"
@@ -19,8 +16,6 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
-
-
 
 /* ============================================================
  * 电流环配置
@@ -31,57 +26,22 @@
  * PI输出：SVPWM归一化电压
  * ============================================================ */
 
-/* D轴PI */
-/* 第1组：100Hz，响应较慢 */
-
-//#define FOC_KP  0.0675f
-//#define FOC_KI  200.3f
-
-
-
-/* 第2组：200Hz，保守 */
 /*
-#define FOC_KP  0.1351f
-#define FOC_KI  400.6f
-*/
+ * D/Q轴电流环PI参数
+ *
+ * 普通全局变量，支持Keil Debug实时修改。
+ *
+ * 参数修改后，在下一次FOC_Run()执行时生效。
+ * 不需要重新初始化，不清除积分器。
+ */
 
+/* D轴PI */
+volatile float foc_id_kp = 0.1f;
+volatile float foc_id_ki = 30.0f;
 
-/* 第3组：300Hz，推荐优先测试 */
-//#define FOC_KP  0.2026f
-//#define FOC_KI  600.8f
-
-
-/* 第4组：400Hz，均衡 */
-
-//#define FOC_KP  0.2702f
-//#define FOC_KI  801.1f
-
-
-
-/* 第5组：500Hz，你已验证稳定 */
-
-//#define FOC_KP  0.3377f
-//#define FOC_KI  1001.4f
-
-
-
-/* 第6组：600Hz，响应较快 */
-
-#define FOC_KP  0.4053f
-#define FOC_KI  1201.7f
-
-
-
-/* ============================================================
- * D/Q轴共用当前选中的PI参数
- * ============================================================ */
-
-#define FOC_ID_KP  FOC_KP
-#define FOC_ID_KI  FOC_KI
-
-#define FOC_IQ_KP  FOC_KP
-#define FOC_IQ_KI  FOC_KI
-
+/* Q轴PI */
+volatile float foc_iq_kp = 0.1f;
+volatile float foc_iq_ki = 30.0f;
 
 
 /* 归一化电压限幅 */
@@ -90,6 +50,7 @@
 
 /* 数值判断容差 */
 #define FOC_SAT_EPS          0.000001f
+
 
 /* ============================================================
  * 内部状态
@@ -102,6 +63,7 @@ static PI_Controller_t pi_iq;
 
 /* 调试统计：发生联合或单轴限幅的次数 */
 static volatile uint32_t foc_saturation_count = 0;
+
 
 /* ============================================================
  * 基本限幅
@@ -123,6 +85,7 @@ static float FOC_Clamp(float value,
 
     return value;
 }
+
 
 /* ============================================================
  * DQ电压限幅
@@ -171,6 +134,7 @@ static void FOC_LimitVoltageVector(DQ_t *vdq)
     vdq->q *= scale;
 }
 
+
 /* ============================================================
  * 初始化
  * ============================================================ */
@@ -186,18 +150,20 @@ void FOC_Init(void)
     foc_state.id_ref = 0.0f;
     foc_state.iq_ref = 0.0f;
 
+    /* D轴PI初始化 */
     PI_Init(
         &pi_id,
-        FOC_ID_KP,
-        FOC_ID_KI,
+        foc_id_kp,
+        foc_id_ki,
         -FOC_DQ_OUTPUT_LIMIT,
         FOC_DQ_OUTPUT_LIMIT
     );
 
+    /* Q轴PI初始化 */
     PI_Init(
         &pi_iq,
-        FOC_IQ_KP,
-        FOC_IQ_KI,
+        foc_iq_kp,
+        foc_iq_ki,
         -FOC_DQ_OUTPUT_LIMIT,
         FOC_DQ_OUTPUT_LIMIT
     );
@@ -205,8 +171,11 @@ void FOC_Init(void)
     foc_saturation_count = 0;
 }
 
+
 /* ============================================================
  * 复位
+ *
+ * 仅复位控制器内部状态，不修改全局PI参数。
  * ============================================================ */
 
 void FOC_Reset(void)
@@ -222,6 +191,7 @@ void FOC_Reset(void)
 
     foc_saturation_count = 0;
 }
+
 
 /* ============================================================
  * 电流目标设置
@@ -244,20 +214,23 @@ void FOC_SetCurrentRef(float id_ref,
     foc_state.iq_ref = iq_ref;
 }
 
+
 /* ============================================================
  * 20kHz FOC电流环
  *
- * 改进：
- * 1. 计算P输出
- * 2. 计算候选积分
- * 3. 计算候选DQ电压
- * 4. 对候选电压执行单轴+矢量限幅
- * 5. 判断两个轴的积分是否加重饱和
- * 6. 决定是否接受各轴积分
- * 7. 重新计算最终DQ输出
- * 8. 反Park变换
- *
- * 不修改PI_Controller_t结构
+ * 1. 实时同步PI参数
+ * 2. Clarke变换
+ * 3. Park变换
+ * 4. 计算电流误差
+ * 5. 计算比例输出
+ * 6. 计算候选积分
+ * 7. 计算候选DQ电压
+ * 8. 执行单轴及联合矢量限幅
+ * 9. 判断积分是否加重饱和
+ * 10. 更新积分器
+ * 11. 重新计算最终DQ输出
+ * 12. 最终DQ联合限幅
+ * 13. 反Park变换
  * ============================================================ */
 
 void FOC_Run(float iu,
@@ -279,6 +252,21 @@ void FOC_Run(float iu,
 
     uint8_t d_block_integral;
     uint8_t q_block_integral;
+
+    /* ========================================================
+     * 0. 实时同步D/Q轴PI参数
+     *
+     * 支持Keil Debug在线修改。
+     *
+     * 仅更新Kp、Ki，不重新初始化PI，
+     * 不改变当前积分器状态。
+     * ======================================================== */
+
+    pi_id.kp = foc_id_kp;
+    pi_id.ki = foc_id_ki;
+
+    pi_iq.kp = foc_iq_kp;
+    pi_iq.ki = foc_iq_ki;
 
     /* ========================================================
      * 1. 保存输入
@@ -368,27 +356,26 @@ void FOC_Run(float iu,
      * 9. 判断积分是否继续加重饱和
      *
      * 如果：
-     * 原始输出 > 限幅输出
-     * 并且误差仍希望增大该轴电压
+     * 原始输出与限幅输出存在差异，
+     * 并且误差仍希望继续增大饱和方向电压，
+     * 则暂停该轴积分。
      *
-     * 则暂停该轴积分
-     *
-     * 反向误差可以释放积分
+     * 反向误差可以释放积分。
      * ======================================================== */
 
-    d_block_integral = 0;
-    q_block_integral = 0;
+    d_block_integral = 0U;
+    q_block_integral = 0U;
 
     if ((voltage_raw.d - voltage_limited.d) *
         id_error > FOC_SAT_EPS)
     {
-        d_block_integral = 1;
+        d_block_integral = 1U;
     }
 
     if ((voltage_raw.q - voltage_limited.q) *
         iq_error > FOC_SAT_EPS)
     {
-        q_block_integral = 1;
+        q_block_integral = 1U;
     }
 
     /* ========================================================
@@ -450,6 +437,7 @@ void FOC_Run(float iu,
         &foc_state.v_ab
     );
 }
+
 
 /* ============================================================
  * 获取FOC状态

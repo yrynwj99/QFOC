@@ -53,24 +53,6 @@ extern "C" {
 void Error_Handler(void);
 
 /* USER CODE BEGIN EFP */
-typedef struct{
-	
-	float tar_rpm;
-	
-	
-}data_t;
-	
-	
-	
-
-
-
-
-
-
-
-
-
 
 /* USER CODE END EFP */
 

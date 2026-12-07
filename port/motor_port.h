@@ -52,19 +52,6 @@ uint8_t MotorPort_Start(void);
 /* 停止PWM及ADC触发 */
 void MotorPort_Stop(void);
 
-/* ============================================================
- * 编码器接口
- * ============================================================ */
-/*
- * 编码器数据更新通知
- *
- * 调用位置：
- * SPI DMA完成并且原始角度缓存更新之后
- *
- * 作用：
- * 标记有新的编码器数据
- */
-void MotorPort_NotifyEncoderUpdated(void);
 
 /*
  * 获取最新机械角度
@@ -94,4 +81,5 @@ void MotorPort_GetCurrents(float *iu,float *iv,float *iw);
 #endif
 
 #endif
+
 

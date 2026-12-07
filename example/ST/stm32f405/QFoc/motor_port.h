@@ -39,38 +39,18 @@ extern "C" {
  */
 void MotorPort_DelayMs(uint32_t ms);
 
-
-
 /* ============================================================
  * PWM硬件接口
  * ============================================================ */
 
 /* 设置三相PWM占空比，范围0~1 */
-void MotorPort_SetPWM(float duty_u,
-                      float duty_v,
-                      float duty_w);
+void MotorPort_SetPWM(float duty_u,float duty_v,float duty_w);
 
 /* 启动PWM及ADC触发 */
 uint8_t MotorPort_Start(void);
 
 /* 停止PWM及ADC触发 */
 void MotorPort_Stop(void);
-
-
-/* ============================================================
- * 编码器接口
- * ============================================================ */
-
-/*
- * 编码器数据更新通知
- *
- * 调用位置：
- * SPI DMA完成并且原始角度缓存更新之后
- *
- * 作用：
- * 标记有新的编码器数据
- */
-void MotorPort_NotifyEncoderUpdated(void);
 
 
 /*
@@ -87,19 +67,13 @@ void MotorPort_NotifyEncoderUpdated(void);
  *
  * 角度范围：0~2PI
  */
-uint8_t MotorPort_GetMechanicalAngleIfUpdated(
-    float *angle_rad
-);
-
+uint8_t MotorPort_GetMechanicalAngleIfUpdated(float *angle_rad);
 
 /* ============================================================
  * 电流采样接口
  * ============================================================ */
-
 /* 获取三相电流，单位A */
-void MotorPort_GetCurrents(float *iu,
-                           float *iv,
-                           float *iw);
+void MotorPort_GetCurrents(float *iu,float *iv,float *iw);
 
 
 #ifdef __cplusplus
@@ -107,4 +81,5 @@ void MotorPort_GetCurrents(float *iu,
 #endif
 
 #endif
+
 

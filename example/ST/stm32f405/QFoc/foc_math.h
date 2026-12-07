@@ -92,4 +92,5 @@ void SVPWM_Calc(float Valpha,
 #endif
 
 #endif /* FOC_MATH_H */
+
 								

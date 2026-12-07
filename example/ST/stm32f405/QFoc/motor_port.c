@@ -21,7 +21,7 @@
 #include "motor_port.h"
 
 #include "tim.h"
-#include "as5600.h"
+#include "AS5600.h"
 #include "current_sense.h"
 
 #include "stm32f4xx_hal.h"
@@ -29,6 +29,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
+/* 用户需要修改 */
+/* 电机底层调用函数 */
+/* 此文件为电机底层硬件抽象层 */
 
 /* ============================================================
  * TIM3 PWM硬件映射
@@ -39,45 +42,27 @@
  * V = PC7 = TIM3_CH2
  * W = PC6 = TIM3_CH1
  * ============================================================ */
-
-#define MOTOR_PORT_U_CHANNEL       TIM_CHANNEL_3
-#define MOTOR_PORT_V_CHANNEL       TIM_CHANNEL_2
-#define MOTOR_PORT_W_CHANNEL       TIM_CHANNEL_1
-
+#define MOTOR_PORT_U_CHANNEL TIM_CHANNEL_3
+#define MOTOR_PORT_V_CHANNEL TIM_CHANNEL_2
+#define MOTOR_PORT_W_CHANNEL TIM_CHANNEL_1
 
 /* ============================================================
  * ADC触发配置
  * ============================================================ */
-
 /* TIM3 CH4 ADC触发比较值 */
-#define MOTOR_PORT_ADC_TRIGGER_CCR4    2080U
-
+#define MOTOR_PORT_ADC_TRIGGER_CCR4 2080U
 
 /* ============================================================
  * 编码器配置
  * ============================================================ */
-
-/* AS5600：12bit */
-#define MOTOR_PORT_ENCODER_RESOLUTION  4096.0f
-
+/* MT6701：14bit */
+#define MOTOR_PORT_ENCODER_RESOLUTION 16384.0f
 /* 2PI */
-#define MOTOR_PORT_TWO_PI              6.28318530718f
-
-
+#define MOTOR_PORT_TWO_PI 6.28318530718f
 /* ============================================================
  * 内部状态
  * ============================================================ */
 
-/*
- * 编码器数据更新标志
- *
- * 0：没有新数据
- * 1：有新数据
- *
- * 由AS5600 I2C DMA完成通知函数置1
- * 由角度获取函数清0
- */
-static volatile uint8_t encoder_updated = 0U;
 
 
 /* ============================================================
@@ -100,16 +85,10 @@ static float MotorPort_ClampDuty(float duty)
     return duty;
 }
 
-
-/* ============================================================
- * 毫秒延时
- * ============================================================ */
-
 void MotorPort_DelayMs(uint32_t ms)
 {
     HAL_Delay(ms);
 }
-
 
 /* ============================================================
  * 设置三相PWM
@@ -154,22 +133,18 @@ void MotorPort_SetPWM(float duty_u,
     __HAL_TIM_SET_COMPARE(
         &htim3,
         MOTOR_PORT_U_CHANNEL,
-        ccr_u
-    );
+        ccr_u);
 
     __HAL_TIM_SET_COMPARE(
         &htim3,
         MOTOR_PORT_V_CHANNEL,
-        ccr_v
-    );
+        ccr_v);
 
     __HAL_TIM_SET_COMPARE(
         &htim3,
         MOTOR_PORT_W_CHANNEL,
-        ccr_w
-    );
+        ccr_w);
 }
-
 
 /* ============================================================
  * 启动PWM及ADC触发
@@ -181,15 +156,13 @@ uint8_t MotorPort_Start(void)
     MotorPort_SetPWM(
         0.5f,
         0.5f,
-        0.5f
-    );
+        0.5f);
 
     /* 设置ADC触发位置 */
     __HAL_TIM_SET_COMPARE(
         &htim3,
         TIM_CHANNEL_4,
-        MOTOR_PORT_ADC_TRIGGER_CCR4
-    );
+        MOTOR_PORT_ADC_TRIGGER_CCR4);
 
     /* 启动U相 */
     if (HAL_TIM_PWM_Start(
@@ -222,9 +195,10 @@ uint8_t MotorPort_Start(void)
     {
         goto start_error;
     }
+		
+		CurrentSense_CalibrateOffset();
 
     return 1U;
-
 
 start_error:
 
@@ -232,7 +206,6 @@ start_error:
 
     return 0U;
 }
-
 
 /* ============================================================
  * 停止PWM及ADC触发
@@ -243,136 +216,52 @@ void MotorPort_Stop(void)
     /* 首先停止ADC触发 */
     HAL_TIM_PWM_Stop(
         &htim3,
-        TIM_CHANNEL_4
-    );
+        TIM_CHANNEL_4);
 
     /* 设置中性占空比 */
     MotorPort_SetPWM(
         0.5f,
         0.5f,
-        0.5f
-    );
+        0.5f);
 
     /* 停止三相PWM */
     HAL_TIM_PWM_Stop(
         &htim3,
-        MOTOR_PORT_U_CHANNEL
-    );
+        MOTOR_PORT_U_CHANNEL);
 
     HAL_TIM_PWM_Stop(
         &htim3,
-        MOTOR_PORT_V_CHANNEL
-    );
+        MOTOR_PORT_V_CHANNEL);
 
     HAL_TIM_PWM_Stop(
         &htim3,
-        MOTOR_PORT_W_CHANNEL
-    );
+        MOTOR_PORT_W_CHANNEL);
 }
 
 
-/* ============================================================
- * 编码器数据更新通知
- *
- * 调用位置：
- * AS5600 I2C DMA完成回调
- *
- * 注意：
- * 必须在AS5600原始角度缓存更新之后调用
- * ============================================================ */
-
-void MotorPort_NotifyEncoderUpdated(void)
-{
-    encoder_updated = 1U;
-}
-
 
 /* ============================================================
- * 获取最新机械角度
+ * 05. 获取最新机械角度
+ *
+ * 单位：rad
+ * 范围：[0, 2PI)
  *
  * 返回：
- * 1：成功获取新角度
- * 0：没有新数据
+ * 1：获取到新的有效角度
+ * 0：没有新的角度
  *
- * 处理：
- * 1. 检查更新标志
- * 2. 原子读取并清除标志
- * 3. 读取AS5600原始角度
- * 4. 转换为0~2PI机械角度
- *
+ * 编码器驱动负责：
+ * 数据校验、角度缓存、更新标志、
+ * 临界区保护及弧度转换。
  * ============================================================ */
 
 uint8_t MotorPort_GetMechanicalAngleIfUpdated(
     float *angle_rad)
 {
-    uint8_t updated;
-
-    uint16_t raw_angle;
-
-    uint32_t primask;
-
-    /* 检查输出指针 */
-    if (angle_rad == NULL)
-    {
-        return 0U;
-    }
-
-    /* ========================================================
-     * 原子读取更新标志
-     *
-     * 防止DMA完成中断恰好发生在：
-     * 读取标志与清除标志之间
-     * ======================================================== */
-
-    primask = __get_PRIMASK();
-
-    __disable_irq();
-
-    updated = encoder_updated;
-
-    if (updated)
-    {
-        /* 消费本次更新 */
-        encoder_updated = 0U;
-
-        /* 读取AS5600最新原始角度 */
-        raw_angle =
-            AS5600_GetLatestRawAngle() & 0x0FFFU;
-    }
-    else
-    {
-        raw_angle = 0U;
-    }
-
-    /* 恢复之前的中断状态 */
-    if (primask == 0U)
-    {
-        __enable_irq();
-    }
-
-    /* 没有新数据 */
-    if (!updated)
-    {
-        return 0U;
-    }
-
-    /* ========================================================
-     * 原始角度转换为机械角度
-     *
-     * raw_angle：
-     * 0 ~ 4095
-     *
-     * angle_rad：
-     * 0 ~ 2PI
-     * ======================================================== */
-
-    *angle_rad =
-        (float)raw_angle *
-        (MOTOR_PORT_TWO_PI /
-         MOTOR_PORT_ENCODER_RESOLUTION);
-
-    return 1U;
+    return AS5600_GetAngleIfUpdated(angle_rad);
 }
+
+
 
 
 /* ============================================================
@@ -403,8 +292,5 @@ void MotorPort_GetCurrents(float *iu,
     CurrentSense_GetCurrents(
         iu,
         iv,
-        iw
-    );
+        iw);
 }
-
-
