@@ -36,17 +36,17 @@
  */
 
 /* D轴PI */
-volatile float foc_id_kp = 0.1f;
-volatile float foc_id_ki = 30.0f;
+volatile float foc_id_kp = 0.135f;
+volatile float foc_id_ki = 361.28f;
 
 /* Q轴PI */
-volatile float foc_iq_kp = 0.1f;
-volatile float foc_iq_ki = 30.0f;
+volatile float foc_iq_kp = 0.135f;
+volatile float foc_iq_ki = 361.28f;
 
 
 /* 归一化电压限幅 */
-#define FOC_DQ_OUTPUT_LIMIT  0.60f
-#define FOC_VECTOR_LIMIT     0.60f
+#define FOC_DQ_OUTPUT_LIMIT  1.00f
+#define FOC_VECTOR_LIMIT     1.00f
 
 /* 数值判断容差 */
 #define FOC_SAT_EPS          0.000001f

@@ -14,8 +14,9 @@
 #include "foc_config.h"
 #include "foc_math.h"
 #include "foc_controller.h"
-
+#include "speed_controller.h"
 #include <stdint.h>
+
 
 
 /* ============================================================
@@ -347,7 +348,8 @@ void Motor_Update(void)
     {
         return;
     }
-
+		
+	
     /* 获取三相电流 */
     MotorPort_GetCurrents(&iu, &iv, &iw);
 
@@ -368,6 +370,11 @@ void Motor_Update(void)
 
     /* 输出三相PWM */
     MotorPort_SetPWM(duty_u, duty_v, duty_w);
+		
+		
+		qdebug_update1(iu,iv,iw,duty_u,duty_v,duty_w);
+
+		
 }
 
 

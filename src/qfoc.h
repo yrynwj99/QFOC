@@ -71,6 +71,21 @@ void QFOC_SetTargetSpeed(float speed_rad_s);
 float QFOC_GetTargetSpeed(void);
 
 
+/* ==================== 位置控制接口 ==================== */
+
+/* 设置目标机械位置：rad */
+uint8_t QFOC_SetTargetPosition(float position_rad);
+
+/* 获取目标机械位置：rad */
+float QFOC_GetTargetPosition(void);
+
+/* 获取实际机械位置：rad */
+float QFOC_GetPosition(void);
+
+/* 获取位置误差：rad */
+float QFOC_GetPositionError(void);
+
+
 
 
 /* ============================================================

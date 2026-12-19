@@ -1,16 +1,17 @@
 /*
  * ============================================================
  * File        : qfoc.c
- * Description : QFOC unified control implementation
+ * Description : QFOC Unified Control Implementation
  * Author      : YangQingfeng
  * Copyright   : Copyright (c) 2026 清风嵌入式
  * License     : MIT
- * Version     : 1.0.0
+ * Version     : 1.1.0
+ * ============================================================
  *
  * Features:
  * 1. Open-loop V/F + SVPWM
  * 2. Speed closed-loop control
- * 3. Position closed-loop control (Reserved)
+ * 3. Position closed-loop control
  * ============================================================
  */
 
@@ -20,43 +21,43 @@
 #include "motor_openloop.h"
 #include "foc_controller.h"
 #include "speed_controller.h"
+#include "position_controller.h"
 
 #include <math.h>
 
 
-/* ============================================================
- * QFOC默认配置
- * ============================================================ */
+/* ==================== 基本配置 ==================== */
 
-/* 默认控制模式 */
+/*
+ * 位置环分频系数
+ *
+ * 速度环：1000Hz
+ * 位置环：1000 / 10 = 100Hz
+ */
+#define QFOC_POSITION_DIV    10U
+
+
+/* ==================== 内部状态 ==================== */
+
+/* 当前控制模式 */
 static volatile QFOC_Mode_t qfoc_mode =
     QFOC_MODE_OPENLOOP;
 
-/* 目标机械角速度：rad/s */
+/* 目标机械速度：rad/s */
 static volatile float qfoc_target_speed = 0.0f;
 
-
-/* ============================================================
- * QFOC内部状态
- * ============================================================ */
-
-/* 初始化完成标志 */
+/* 初始化及运行标志 */
 static volatile uint8_t qfoc_initialized = 0U;
-
-/* QFOC控制运行标志 */
 static volatile uint8_t qfoc_running = 0U;
 
+/* 位置环分频计数 */
+static uint8_t position_count = 0U;
 
-/* ============================================================
- * 初始化
- *
- * 调用条件：
- * 板级PWM、ADC、编码器等外设已初始化
- *
- * 注意：
- * 初始化不会自动启动电机
- * 仅允许在停止状态下调用
- * ============================================================ */
+/* 位置控制状态有效标志 */
+static uint8_t position_valid = 0U;
+
+
+/* ==================== 初始化 ==================== */
 
 void QFOC_Init(void)
 {
@@ -67,41 +68,35 @@ void QFOC_Init(void)
 
     qfoc_initialized = 0U;
 
-    /* 初始化控制状态 */
     qfoc_mode = QFOC_MODE_OPENLOOP;
     qfoc_target_speed = 0.0f;
 
-    /* 初始化电机及FOC电流控制器 */
+    position_count = 0U;
+    position_valid = 0U;
+
+    /* 初始化各控制模块 */
     Motor_Init();
 
-    /* 初始化开环控制器 */
     MotorOpenLoop_Init();
 
-    /* 初始化速度控制器 */
     SpeedController_Init();
+
+    PositionController_Init();
 
     /* 初始化控制目标 */
     MotorOpenLoop_SetTargetRadS(0.0f);
 
     SpeedController_SetTargetRadS(0.0f);
 
-    /* 位置控制器暂时预留 */
+    SpeedController_SetPositionMode(0U);
 
     qfoc_initialized = 1U;
 }
 
 
-/* ============================================================
- * 设置控制模式
- *
- * 为防止切换时产生电压、电流冲击，
- * 只允许在停止状态下切换控制模式。
- *
- * 返回：
- * 1：设置成功
- * 0：设置失败
- * ============================================================ */
+/* ==================== 模式管理 ==================== */
 
+/* 仅允许停止状态切换模式 */
 uint8_t QFOC_SetMode(QFOC_Mode_t mode)
 {
     if (!qfoc_initialized || qfoc_running)
@@ -126,59 +121,41 @@ uint8_t QFOC_SetMode(QFOC_Mode_t mode)
 }
 
 
-/* ============================================================
- * 获取当前控制模式
- * ============================================================ */
-
 QFOC_Mode_t QFOC_GetMode(void)
 {
     return qfoc_mode;
 }
 
 
-/* ============================================================
+/* ==================== 启动及停止 ==================== */
+
+/*
  * 启动电机
  *
- * 开环模式：
- * 启动PWM，由开环控制器完成预定位及加速。
- *
- * 速度模式：
- * 启动PWM、编码器零点对齐、启动速度闭环。
- *
- * 位置模式：
- * 暂时预留，不允许实际启动。
- *
- * 注意：
- * 必须在普通任务中调用，不能在中断中调用。
- * ============================================================ */
-
+ * 必须在普通任务中调用。
+ * 速度及位置模式需要执行转子对齐。
+ */
 uint8_t QFOC_Start(void)
 {
-    /* 检查初始化状态 */
     if (!qfoc_initialized)
     {
         return 0U;
     }
 
-    /* 已经运行 */
     if (qfoc_running)
     {
         return 1U;
     }
 
-    /* 位置模式暂未实现 */
-    if (qfoc_mode == QFOC_MODE_POSITION)
-    {
-        return 0U;
-    }
+    position_count = 0U;
+    position_valid = 0U;
 
-    /* 根据控制模式初始化运行状态 */
+    /* 默认使用普通速度环模式 */
+    SpeedController_SetPositionMode(0U);
+
+    /* 根据控制模式复位控制状态 */
     switch (qfoc_mode)
     {
-        /* ====================================================
-         * 开环模式
-         * ==================================================== */
-
         case QFOC_MODE_OPENLOOP:
 
             MotorOpenLoop_Reset();
@@ -190,13 +167,8 @@ uint8_t QFOC_Start(void)
             break;
 
 
-        /* ====================================================
-         * 速度闭环模式
-         * ==================================================== */
-
         case QFOC_MODE_SPEED:
 
-            /* 清除速度环积分及测速状态 */
             SpeedController_Reset();
 
             SpeedController_SetTargetRadS(
@@ -206,51 +178,79 @@ uint8_t QFOC_Start(void)
             break;
 
 
+        case QFOC_MODE_POSITION:
+
+            SpeedController_Reset();
+
+            PositionController_Init();
+
+            /* 关闭零速释放，启用位置模式限幅 */
+            SpeedController_SetPositionMode(1U);
+
+            SpeedController_SetTargetRadS(0.0f);
+
+            break;
+
+
         default:
 
             return 0U;
     }
 
-    /* 启动底层PWM及采样触发 */
+    /* 启动PWM及采样触发 */
     Motor_Start();
 
-    /* 检查硬件是否启动成功 */
     if (!Motor_IsRunning())
     {
-        Motor_Stop();
-
-        return 0U;
+        goto start_error;
     }
 
-    /* 闭环模式需要进行编码器零点对齐 */
-    if (qfoc_mode == QFOC_MODE_SPEED)
+    /* 闭环模式执行转子电角度零点对齐 */
+    if (qfoc_mode == QFOC_MODE_SPEED ||
+        qfoc_mode == QFOC_MODE_POSITION)
     {
         if (!Motor_Align())
         {
-            Motor_Stop();
-
-            return 0U;
+            goto start_error;
         }
     }
 
-    /* 允许QFOC周期控制任务执行 */
+    /* 位置模式锁定当前位置 */
+    if (qfoc_mode == QFOC_MODE_POSITION)
+    {
+        if (!PositionController_Reset())
+        {
+            goto start_error;
+        }
+
+        position_valid = 1U;
+
+        /* 启动后第一个速度周期即执行位置环 */
+        position_count = QFOC_POSITION_DIV - 1U;
+    }
+
     qfoc_running = 1U;
 
     return 1U;
+
+
+start_error:
+
+    Motor_Stop();
+
+    SpeedController_Reset();
+
+    SpeedController_SetPositionMode(0U);
+
+    position_valid = 0U;
+
+    return 0U;
 }
 
 
-/* ============================================================
- * 停止电机
- *
- * 停止控制任务、关闭PWM、复位控制器。
- *
- * 保留当前控制模式和目标速度。
- * ============================================================ */
-
+/* 停止电机及所有控制环 */
 void QFOC_Stop(void)
 {
-    /* 首先禁止周期控制任务 */
     qfoc_running = 0U;
 
     if (!qfoc_initialized)
@@ -258,47 +258,35 @@ void QFOC_Stop(void)
         return;
     }
 
-    /* 停止电机硬件 */
     Motor_Stop();
 
-    /* 复位开环状态 */
     MotorOpenLoop_Reset();
 
-    /* 复位速度控制器 */
     SpeedController_Reset();
+
+    SpeedController_SetPositionMode(0U);
+
+    PositionController_Init();
+
+    position_count = 0U;
+    position_valid = 0U;
 }
 
 
-/* ============================================================
- * 获取QFOC运行状态
- * ============================================================ */
-
+/* 获取运行状态 */
 uint8_t QFOC_IsRunning(void)
 {
     return qfoc_running;
 }
 
 
-/* ============================================================
- * 设置目标机械角速度
- *
- * 单位：rad/s
- *
- * 根据当前模式转发到对应控制器。
- *
- * 开环模式目前仅支持正转。
- * 速度模式正反转由速度控制器决定。
- * ============================================================ */
+/* ==================== 速度控制接口 ==================== */
 
+/* 设置目标机械角速度：rad/s */
 void QFOC_SetTargetSpeed(float speed_rad_s)
 {
-    if (!qfoc_initialized)
-    {
-        return;
-    }
-
-    /* 检查非法数值 */
-    if (!isfinite(speed_rad_s))
+    if (!qfoc_initialized ||
+        !isfinite(speed_rad_s))
     {
         return;
     }
@@ -327,7 +315,7 @@ void QFOC_SetTargetSpeed(float speed_rad_s)
 
         case QFOC_MODE_POSITION:
 
-            /* 位置模式暂未实现 */
+            /* 位置模式由位置环提供目标速度 */
             break;
 
 
@@ -338,39 +326,65 @@ void QFOC_SetTargetSpeed(float speed_rad_s)
 }
 
 
-/* ============================================================
- * 获取目标机械角速度
- *
- * 单位：rad/s
- * ============================================================ */
-
+/* 获取目标机械速度 */
 float QFOC_GetTargetSpeed(void)
 {
+    if (qfoc_mode == QFOC_MODE_POSITION)
+    {
+        return SpeedController_GetTargetRadS();
+    }
+
     return qfoc_target_speed;
 }
 
 
-/* ============================================================
- * QFOC主控制任务
- *
- * 调用位置：
- * ADC采样完成中断 / 电流控制任务
- *
- * 调用周期：
- * 必须与FOC_CURRENT_LOOP_DT一致
- *
- * 根据控制模式执行：
- *
- * OPENLOOP：
- *     V/F + SVPWM
- *
- * SPEED：
- *     FOC电流闭环
- *
- * POSITION：
- *     预留FOC电流闭环
- * ============================================================ */
+/* ==================== 位置控制接口 ==================== */
 
+/*
+ * 设置目标机械位置：rad
+ *
+ * 仅在位置控制模式运行时有效。
+ * 目标位置自动归一化至[0, 2PI)。
+ */
+uint8_t QFOC_SetTargetPosition(float position_rad)
+{
+    if (!qfoc_initialized ||
+        !qfoc_running ||
+        qfoc_mode != QFOC_MODE_POSITION)
+    {
+        return 0U;
+    }
+
+    return PositionController_SetTargetRad(
+        position_rad
+    );
+}
+
+
+/* 获取目标机械位置：rad */
+float QFOC_GetTargetPosition(void)
+{
+    return PositionController_GetTargetRad();
+}
+
+
+/* 获取实际机械位置：rad */
+float QFOC_GetPosition(void)
+{
+    return PositionController_GetPositionRad();
+}
+
+
+/* 获取位置误差：rad */
+float QFOC_GetPositionError(void)
+{
+    return PositionController_GetError();
+}
+
+
+/* ==================== 电流控制任务 ==================== */
+
+/* 调用频率：20kHz */
 void QFOC_Update(void)
 {
     if (!qfoc_running)
@@ -402,17 +416,9 @@ void QFOC_Update(void)
 }
 
 
-/* ============================================================
- * QFOC编码器反馈任务
- *
- * 调用位置：
- * 编码器反馈定时器 / 编码器反馈任务
- *
- * 注意：
- * 即使电机没有进入运行状态，也必须允许角度更新，
- * 否则Motor_Align()无法获取最新编码器反馈。
- * ============================================================ */
+/* ==================== 编码器反馈任务 ==================== */
 
+/* 对齐期间也必须允许角度更新 */
 void QFOC_UpdateFeedback(void)
 {
     if (!qfoc_initialized)
@@ -424,22 +430,43 @@ void QFOC_UpdateFeedback(void)
 }
 
 
-/* ============================================================
- * QFOC速度控制任务
+/* ==================== 位置控制任务 ==================== */
+
+/*
+ * 调用频率：100Hz
  *
- * 调用位置：
- * 速度控制定时器
- *
- * 调用频率：
- * 必须与速度控制器的周期配置一致
+ * 由QFOC_UpdateSpeed()内部分频调用。
+ * 板级不需要再次调用。
+ */
+void QFOC_UpdatePosition(void)
+{
+    if (!qfoc_running ||
+        qfoc_mode != QFOC_MODE_POSITION)
+    {
+        return;
+    }
+
+    position_valid = PositionController_Update();
+
+    /* 位置数据或参数异常，复位速度控制输出 */
+    if (!position_valid)
+    {
+        SpeedController_Reset();
+    }
+}
+
+
+/* ==================== 速度控制任务 ==================== */
+
+/*
+ * 调用频率：1kHz
  *
  * 速度模式：
- * 目标速度 -> 速度PI -> Iq目标
+ *     目标速度 -> 速度PI -> Iq
  *
  * 位置模式：
- * 后续由位置环提供速度目标
- * ============================================================ */
-
+ *     位置P -> 目标速度 -> 速度PI -> Iq
+ */
 void QFOC_UpdateSpeed(void)
 {
     if (!qfoc_running)
@@ -450,12 +477,31 @@ void QFOC_UpdateSpeed(void)
     switch (qfoc_mode)
     {
         case QFOC_MODE_SPEED:
-        case QFOC_MODE_POSITION:
 
-            /* 执行测速及速度闭环 */
             SpeedController_Update();
 
-            
+            break;
+
+
+        case QFOC_MODE_POSITION:
+
+            /* 位置环10分频：100Hz */
+            if (++position_count >= QFOC_POSITION_DIV)
+            {
+                position_count = 0U;
+
+                QFOC_UpdatePosition();
+            }
+
+            /* 速度环保持1kHz运行 */
+            if (position_valid)
+            {
+                SpeedController_Update();
+            }
+            else
+            {
+                FOC_SetCurrentRef(0.0f, 0.0f);
+            }
 
             break;
 
@@ -465,36 +511,3 @@ void QFOC_UpdateSpeed(void)
             break;
     }
 }
-
-
-/* ============================================================
- * QFOC位置控制任务
- *
- * 暂时预留。
- *
- * 后续控制流程：
- *
- * 目标位置
- *     ↓
- * 位置控制器
- *     ↓
- * 目标速度
- *     ↓
- * 速度控制器
- *     ↓
- * Iq目标
- *     ↓
- * FOC电流控制器
- * ============================================================ */
-
-void QFOC_UpdatePosition(void)
-{
-    if (!qfoc_running ||
-        qfoc_mode != QFOC_MODE_POSITION)
-    {
-        return;
-    }
-
-    /* TODO: PositionController_Update(); */
-}
-

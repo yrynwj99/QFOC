@@ -23,7 +23,7 @@ typedef struct
 
 
 /* 参数表节点数量 */
-#define SPEED_PARAM_COUNT    13U
+#define SPEED_PARAM_COUNT    24U
 
 /* 全局参数表，支持Keil在线调试 */
 extern volatile SpeedParam_t
@@ -79,6 +79,15 @@ float SpeedController_GetIqLimit(void);
 uint8_t SpeedController_GetWindowMs(void);
 
 
+/*
+ * 设置位置控制模式
+ *
+ * 0：普通速度控制，允许零速释放
+ * 1：位置控制，保持零速闭环
+ *
+ * 在停止状态下调用。
+ */
+void SpeedController_SetPositionMode(uint8_t enable);
 
 
 

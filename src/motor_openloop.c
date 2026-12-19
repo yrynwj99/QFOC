@@ -23,7 +23,8 @@
 #include <stdint.h>
 #include <math.h>
 
-
+#include "qdebug.h"
+#include "speed_controller.h"
 /* ============================================================
  * 开环控制常量
  *
@@ -615,6 +616,12 @@ void MotorOpenLoop_UpdateSVPWM(void)
     float duty_u;
     float duty_v;
     float duty_w;
+	
+	    float iu;
+    float iv;
+    float iw;
+	
+	
 
     if (!Motor_IsRunning())
     {
@@ -661,6 +668,20 @@ void MotorOpenLoop_UpdateSVPWM(void)
 
     /* 输出三相PWM */
     MotorPort_SetPWM(duty_u, duty_v, duty_w);
+		
+		    /* 获取三相电流 */
+    MotorPort_GetCurrents(&iu, &iv, &iw);
+		
+		qdebug_update1(iu,iv,iw,duty_u,duty_v,duty_w);
+		
+		
+		qdebug_update2(SpeedController_GetTargetRadS(),SpeedController_GetSpeedRadS(),SpeedController_GetRawSpeedRadS(),SpeedController_GetDisplaySpeedRadS(),
+		Motor_GetMechanicalAngle(),Motor_GetElectricalAngle(),iu,iv);
+		
+		
+		
+		
+		
 }
 
 
