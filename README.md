@@ -41,78 +41,8 @@ QFOC 采用分层架构设计，主要由应用层、电机控制层、
 
 ### 4.1 软件架构
 
-```mermaid
-flowchart TB
+![QFOC 软件分层架构](./docs/images/cxjg01.png)
 
-    subgraph APP["应用层 · Application"]
-        USER["用户应用<br/>初始化 / 启停 / 目标设置"]
-    end
-
-    subgraph CONTROL["电机控制层 · Motor Control"]
-        MOTOR["motor<br/>电机管理与控制调度"]
-        SPEED["speed_controller<br/>速度估算与速度闭环"]
-    end
-
-    subgraph CORE["核心算法层 · FOC Core"]
-        FOC["foc_controller<br/>D/Q 轴电流闭环"]
-        MATH["foc_math<br/>Clarke / Park / PI / SVPWM"]
-        CONFIG["foc_config.h<br/>公共参数配置"]
-    end
-
-    subgraph PORT["硬件移植层 · Hardware Port"]
-        MOTORPORT["motor_port<br/>统一硬件接口"]
-    end
-
-    subgraph DRIVER["底层驱动 · Drivers"]
-        ENCODER["as5600<br/>磁编码器"]
-        CURRENT["current_sense<br/>电流采样"]
-        PWM["TIM / PWM<br/>三相 PWM 输出"]
-    end
-
-    subgraph DEBUG["调试模块 · Debug"]
-        QDEBUG["qdebug<br/>数据采集 / 双缓冲"]
-        UART["UART DMA / VOFA+"]
-        QDEBUG --> UART
-    end
-
-    USER --> MOTOR
-    USER --> SPEED
-
-    SPEED -->|"机械角度"| MOTOR
-    SPEED -->|"Id / Iq 参考值"| FOC
-
-    MOTOR -->|"电流与电角度"| FOC
-    MOTOR -->|"SVPWM 计算"| MATH
-    FOC -->|"数学运算"| MATH
-
-    CONFIG -.-> MOTOR
-    CONFIG -.-> FOC
-    CONFIG -.-> MATH
-
-    MOTOR -->|"统一硬件接口"| MOTORPORT
-
-    MOTORPORT --> ENCODER
-    MOTORPORT --> CURRENT
-    MOTORPORT --> PWM
-
-    MOTOR -.->|"调试数据"| QDEBUG
-    ENCODER -.->|"角度更新通知"| MOTORPORT
-    CURRENT -.->|"ADC 完成后调度"| MOTOR
-
-    classDef app fill:#475569,stroke:#334155,color:#fff
-    classDef control fill:#2563eb,stroke:#1d4ed8,color:#fff
-    classDef core fill:#0d9488,stroke:#0f766e,color:#fff
-    classDef port fill:#d97706,stroke:#b45309,color:#fff
-    classDef driver fill:#64748b,stroke:#475569,color:#fff
-    classDef debug fill:#7c3aed,stroke:#6d28d9,color:#fff
-
-    class USER app
-    class MOTOR,SPEED control
-    class FOC,MATH,CONFIG core
-    class MOTORPORT port
-    class ENCODER,CURRENT,PWM driver
-    class QDEBUG,UART debug
-```
 
 ### 4.2 模块说明
 
