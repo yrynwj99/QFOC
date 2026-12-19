@@ -48,7 +48,7 @@
  *
  * 此参数用于方向校准，不用于主动控制电机正反转。
  */
-#define MOTOR_PHASE_DIRECTION   (1.0f)
+#define MOTOR_PHASE_DIRECTION   (-1.0f)
 
 
 

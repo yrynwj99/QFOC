@@ -23,7 +23,7 @@ typedef struct
 
 
 /* 参数表节点数量 */
-#define SPEED_PARAM_COUNT    13U
+#define SPEED_PARAM_COUNT    24U
 
 /* 全局参数表，支持Keil在线调试 */
 extern volatile SpeedParam_t

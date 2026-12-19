@@ -33,6 +33,7 @@
 
 
 #include "qfoc.h"
+#include "ec11.h"
 
 /* USER CODE END Includes */
 
@@ -115,6 +116,7 @@ void MX_FREERTOS_Init(void) {
 /* USER CODE BEGIN Header_StartDefaultTask */
 
 float tar_s = 0.0f;
+int32_t ecount = 0;
 
 /**
   * @brief  Function implementing the defaultTask thread.
@@ -148,11 +150,11 @@ void StartDefaultTask(void *argument)
 	
   for(;;)
   {
-		
 		QFOC_SetTargetSpeed(tar_s);
-		//printf("ang=%d...\r\n",AS5600_GetLatestRawAngle());
+		ecount = ec11_get_count();
+		tar_s = (float)((float)ecount*0.01f)+0.0f;
 		
-    osDelay(1000);
+    osDelay(10);
 		
 		
   }

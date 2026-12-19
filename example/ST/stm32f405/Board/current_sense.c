@@ -214,54 +214,54 @@ void CurrentSense_GetCurrents(float *iu,
  * Iu + Iv + Iw = 0
  * ============================================================ */
 
-//void CurrentSense_GetCurrents(float *iu,
-//                             float *iv,
-//                             float *iw)
-//{
-//    /* 1. 获取ADC快照 */
-//    uint32_t sample = adc_pair_snapshot;
+void CurrentSense_GetCurrents1(float *iu,
+                             float *iv,
+                             float *iw)
+{
+    /* 1. 获取ADC快照 */
+    uint32_t sample = adc_pair_snapshot;
 
-//    uint16_t raw_u = (uint16_t)(sample & 0xFFFFU);
-//    uint16_t raw_v = (uint16_t)(sample >> 16);
+    uint16_t raw_u = (uint16_t)(sample & 0xFFFFU);
+    uint16_t raw_v = (uint16_t)(sample >> 16);
 
-//		float diff_u = (float)raw_u - offset_u;
-//		float diff_v = (float)raw_v - offset_v;
+		float diff_u = (float)raw_u - offset_u;
+		float diff_v = (float)raw_v - offset_v;
 
-//		float raw_iu = -diff_u * ADC_TO_CURRENT_FACTOR;
-//		float raw_iv = -diff_v * ADC_TO_CURRENT_FACTOR;
-//	
-//	
+		float raw_iu = -diff_u * ADC_TO_CURRENT_FACTOR;
+		float raw_iv = -diff_v * ADC_TO_CURRENT_FACTOR;
+	
+	
 
-//    /* 4. 一阶IIR滤波 */
-//    if (!current_filter_initialized)
-//    {
-//        /* 第一次直接赋值，避免从0缓慢建立 */
-//        iir_u = raw_iu;
-//        iir_v = raw_iv;
+    /* 4. 一阶IIR滤波 */
+    if (!current_filter_initialized)
+    {
+        /* 第一次直接赋值，避免从0缓慢建立 */
+        iir_u = raw_iu;
+        iir_v = raw_iv;
 
-//        current_filter_initialized = 1;
-//    }
-//    else
-//    {
-//        iir_u += CURRENT_FILTER_ALPHA * (raw_iu - iir_u);
-//        iir_v += CURRENT_FILTER_ALPHA * (raw_iv - iir_v);
-//    }
+        current_filter_initialized = 1;
+    }
+    else
+    {
+        iir_u += CURRENT_FILTER_ALPHA * (raw_iu - iir_u);
+        iir_v += CURRENT_FILTER_ALPHA * (raw_iv - iir_v);
+    }
 
-//    /* 5. 计算第三相电流 */
-//    float iir_w = -(iir_u + iir_v);
+    /* 5. 计算第三相电流 */
+    float iir_w = -(iir_u + iir_v);
 
-//    /* 6. 更新全局变量 */
-//    g_i_u = iir_u;
-//    g_i_v = iir_v;
-//    g_i_w = iir_w;
+    /* 6. 更新全局变量 */
+    g_i_u = iir_u;
+    g_i_v = iir_v;
+    g_i_w = iir_w;
 
-//    /* 7. 返回电流 */
-//    if (iu != NULL)
-//        *iu = iir_u;
+    /* 7. 返回电流 */
+    if (iu != NULL)
+        *iu = iir_u;
 
-//    if (iv != NULL)
-//        *iv = iir_v;
+    if (iv != NULL)
+        *iv = iir_v;
 
-//    if (iw != NULL)
-//        *iw = iir_w;
-//}
+    if (iw != NULL)
+        *iw = iir_w;
+}
