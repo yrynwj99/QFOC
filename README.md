@@ -1,7 +1,7 @@
 
 # QFOC - 磁场定向控制（FOC）核心库
 
-![GitHub release](https://img.shields.io/github/v/release/yrynwj99/QFOC)
+![release](https://img.shields.io/badge/release-v1.0.0-red)
 ![GitHub stars](https://img.shields.io/github/stars/yrynwj99/QFOC?style=social)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
