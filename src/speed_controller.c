@@ -112,7 +112,7 @@ volatile SpeedParam_t speed_param_table[SPEED_PARAM_COUNT] =
     {
         /* speed     Kp        Ki        Iq限幅     窗口 */
 
-        
+         /* 极低速 */
         {0.01f, 0.020f, 0.80f, 1.00f, 60.0f},     // √
         {0.02f, 0.015f, 1.00f, 1.00f, 60.0f},     // √
         {0.04f, 0.012f, 1.20f, 1.00f, 60.0f},     // √
